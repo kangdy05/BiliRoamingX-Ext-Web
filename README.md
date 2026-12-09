@@ -20,10 +20,16 @@
    - 内置 Re:BilibiliSponsorBlock 官方主备服 + 4 个高速镜像与 `/api/status/uptime` 健康检测；无云端数据时自动拉取 CC/AI 字幕送 AI 识别恰饭/推广片段，内置防误杀护栏（置信度 ≥ 0.70、单段 ≤ 45%、总计 ≤ 55%）、6 小时 LRU 缓存、BV 号实时测试与 `ai-local-` 本地投票保护。
 
 ### 2. 上游 BiliRoamingX v1.28.7 全分区 Web 移植
-- **播放器与字幕**：默认画质、Hi-Res、默认/记忆/自定义倍速菜单、长按空格倍速、禁连播、禁分段进度条、禁 WebRTC P2P 上传、屏蔽彩色弹幕、繁转简、微软/谷歌/AI 翻译、字幕导入（ASS/SRT/VTT/BCC）与保存（SRT/BCC）、自定义字幕样式。
+- **播放器与字幕**：默认画质、Hi-Res、默认/记忆/自定义倍速菜单、长按右方向键倍速、禁连播、禁分段进度条、禁 WebRTC P2P 上传、屏蔽彩色弹幕、繁转简、微软/谷歌/AI 翻译、字幕导入（ASS/SRT/VTT/BCC）与保存（SRT/BCC）、自定义字幕样式。
 - **首页 / 热门 / 动态 / 直播间 / 视频详情 / 用户空间（含 1.28.7 `spaceGame` 屏蔽「玩的游戏」） / 搜索页**：完整移植 API 层与 DOM 层净化、正则/关键词/UP/UID/播放量/时长过滤、发评匿名审核检测、评论区性别标识、去直播间马赛克遮罩与水印。
 - **【隐藏分区】解锁地区限制（3A 双模式）**：在设置页顶部搜索框输入 **`蒙古上单`** 或 **`Hidden`** 解锁；同时支持分地区 HTTP 解析反代服务器与可选 `chrome.proxy` PAC 分流（默认关闭，不冲突本地代理）。
 - **杂项与工具**：自动领取大会员卡券及每日经验、净化分享链接（`b23.tv` 展开 + 白名单参数）、AV 号徽章、禁用 AVIF、隐私埋点拦截、自定义主题色、文本折叠、路由跳转（`bilibili://`）、JSON 配置备份/恢复与调试日志。
+
+## 架构与安全隔离（v1.28.7.3）
+
+- **特权隔离通信**：MAIN 世界仅同步脱敏后的 `PublicPageSettings`（不向页面暴露 API Key、Aria2 密钥、代理地址或个人配置），ISOLATED ↔ MAIN 通过一次性密封 `MessageChannel` 通信；Background Service Worker 对来源与 RPC 权限做严格 ACL 校验，Aria2 推送校验真实用户手势与 B 站 CDN 域名白名单。
+- **MV3 持久化与轻量化打包**：AI 空降 6 小时 LRU 缓存与调试日志持久化至 `chrome.storage`；采用 `opencc-js/t2cn` 精简字库使 `dist/background.js` 压缩至 ~285 KB。
+- **全量 Shadow DOM 与 SSR 支持**：支持 `<bili-comments>` 与楼中楼 Shadow DOM 递归监听、`window.__INITIAL_STATE__` SSR 净化及 `/x/v2/subtitle/web/view`、XHR/Fetch 统一接口拦截。
 
 ## 安装与构建
 

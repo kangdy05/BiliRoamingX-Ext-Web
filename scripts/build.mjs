@@ -130,6 +130,9 @@ const commonOptions = {
   sourcemap: false,
   target: ["chrome116"],
   minify: false,
+  minifySyntax: true,
+  minifyWhitespace: true,
+  keepNames: true,
   logLevel: "info",
 };
 

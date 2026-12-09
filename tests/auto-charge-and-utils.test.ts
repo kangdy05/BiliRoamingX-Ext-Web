@@ -8,6 +8,7 @@ import {
   checkAndAutoCharge5BCoin,
   shouldExecuteCharge,
 } from "../src/core/auto-charge.js";
+import { probeCommentVisibility } from "../src/core/comment-checker.js";
 import { pushToAria2JsonRpc, renderDownloadTemplate } from "../src/core/downloader.js";
 import {
   shouldFilterComment,
@@ -22,6 +23,7 @@ import {
   assToBcc,
   bccToSrt,
   convertTraditionalToSimplified,
+  translateWithGoogle,
   vttOrSrtToBcc,
 } from "../src/core/translators.js";
 import { md5Hex, signWbiParams } from "../src/core/wbi.js";
@@ -144,6 +146,21 @@ describe("Feature 4: Monthly 5 B-Coin VIP Coupon Auto-Charge Safety Invariants",
     });
     expect(run2.charged).toBe(false);
     expect(chargeCalls).toBe(1); // strictly idempotent!
+
+    // Even manual: true in the same period_end_unix cycle must be blocked by isCycleDone
+    const run3Manual = await checkAndAutoCharge5BCoin({
+      enabled: true,
+      manual: true,
+      targetUid: 8888,
+      targetUname: "测试UP",
+      auth: { myUid: 100, sessdata: "s", csrf: "c" },
+      storage,
+      fetchFn: mockFetch,
+    });
+    expect(run3Manual.ok).toBe(true);
+    expect(run3Manual.charged).toBe(false);
+    expect(run3Manual.message).toContain("跳过重复执行");
+    expect(chargeCalls).toBe(1);
   });
 });
 
@@ -281,5 +298,211 @@ describe("Core Utilities: BV<->AV, WBI, Share Purify, Translators, Filters, 2A D
     );
     expect(enabledPac).toContain("PROXY 127.0.0.1:17891; DIRECT");
     expect(enabledPac).toContain("/pgc/player/web/v2/playurl");
+  });
+
+  it("translates subtitles via Google GTX nested array format, preserves blank lines, and falls back per-line on split mismatch", async () => {
+    // 1. Batch GTX nested array with blank lines preserved
+    const gtxBatch = await translateWithGoogle(
+      ["Hello world", "", "   ", "Good morning"],
+      async (_url, init) => {
+        const q = new URLSearchParams(String(init?.body)).get("q");
+        expect(q).toBe("Hello world\nGood morning");
+        return new Response(
+          JSON.stringify([
+            [
+              ["你好世界\n", "Hello world\n", null, null, 10],
+              ["早上好", "Good morning", null, null, 10],
+            ],
+            null,
+            "en",
+          ]),
+          { status: 200 }
+        );
+      }
+    );
+    expect(gtxBatch).toEqual(["你好世界", "", "   ", "早上好"]);
+
+    // 2. Per-line fallback when Google batch response merges lines (split count !== batch length)
+    const calls: string[] = [];
+    const gtxFallback = await translateWithGoogle(
+      ["First line", "Second line", "Third line"],
+      async (_url, init) => {
+        const q = new URLSearchParams(String(init?.body)).get("q") ?? "";
+        calls.push(q);
+        if (q.includes("\n")) {
+          // Merged into single line -> triggers per-line fallback
+          return new Response(
+            JSON.stringify([[["合并的第一二三行", q, null, null, 1]], null, "en"]),
+            { status: 200 }
+          );
+        }
+        const map: Record<string, string> = {
+          "First line": "第一行",
+          "Second line": "第二行",
+          "Third line": "第三行",
+        };
+        return new Response(
+          JSON.stringify([[[map[q] ?? q, q, null, null, 10]], null, "en"]),
+          { status: 200 }
+        );
+      }
+    );
+    expect(calls[0]).toBe("First line\nSecond line\nThird line");
+    expect(calls).toHaveLength(4); // 1 batch + 3 single-line retries
+    expect(gtxFallback).toEqual(["第一行", "第二行", "第三行"]);
+  });
+
+  it("probes sub-reply comment visibility across pages (valid, blocked, deleted, -352 unknown)", async () => {
+    // 1. Found on page 2 publicly -> valid
+    const validState = await probeCommentVisibility({
+      oid: 1001,
+      rpid: 999,
+      rootId: 500,
+      fetchFn: async (input, init) => {
+        const u = new URL(String(input));
+        expect(init?.credentials).toBe("omit");
+        if (u.searchParams.get("pn") === "1") {
+          return new Response(
+            JSON.stringify({
+              code: 0,
+              data: { page: { count: 35, num: 1, size: 20 }, replies: [{ rpid: 501 }] },
+            })
+          );
+        }
+        expect(u.searchParams.get("pn")).toBe("2");
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: { page: { count: 35, num: 2, size: 20 }, replies: [{ rpid: 999 }] },
+          })
+        );
+      },
+    });
+    expect(validState).toBe("valid");
+
+    // 2. Missing from anonymous page 1 & 2, visible with credentials on page 2 -> shadow-banned "blocked"
+    const blockedState = await probeCommentVisibility({
+      oid: 1001,
+      rpid: 999,
+      rootId: 500,
+      fetchFn: async (input, init) => {
+        const u = new URL(String(input));
+        const pn = u.searchParams.get("pn");
+        if (init?.credentials === "omit") {
+          return new Response(
+            JSON.stringify({
+              code: 0,
+              data: { page: { count: 25, num: Number(pn), size: 20 }, replies: [{ rpid: 501 }] },
+            })
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              page: { count: 25, num: Number(pn), size: 20 },
+              replies: pn === "2" ? [{ rpid: 999 }] : [{ rpid: 501 }],
+            },
+          })
+        );
+      },
+    });
+    expect(blockedState).toBe("blocked");
+
+    // 3. Missing from both anonymous and authenticated replies -> "deleted"
+    const deletedState = await probeCommentVisibility({
+      oid: 1001,
+      rpid: 999,
+      rootId: 500,
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: { page: { count: 10, num: 1, size: 20 }, replies: [{ rpid: 501 }] },
+          })
+        ),
+    });
+    expect(deletedState).toBe("deleted");
+
+    // 4. Rate-limited (-352) -> "unknown"
+    const rateLimitedState = await probeCommentVisibility({
+      oid: 1001,
+      rpid: 999,
+      rootId: 500,
+      fetchFn: async () => new Response(JSON.stringify({ code: -352, message: "risk control" })),
+    });
+    expect(rateLimitedState).toBe("unknown");
+  });
+
+  it("filters all 6 newly wired filter_search_type values and all 5 customize_dynamic_type (22..26) values", () => {
+    const searchCases: Array<{ filter: string; resultTypes: string[] }> = [
+      { filter: "hot_banner", resultTypes: ["hot_banner", "activity", "star"] },
+      { filter: "related_search", resultTypes: ["related_search", "recommend_word"] },
+      { filter: "subject", resultTypes: ["subject", "topic"] },
+      { filter: "collection", resultTypes: ["collection", "ugc_season", "media_list"] },
+      { filter: "twitter", resultTypes: ["twitter", "dynamic"] },
+      { filter: "ketang", resultTypes: ["ketang", "cheese", "course"] },
+    ];
+
+    for (const sc of searchCases) {
+      const cfg = normalizeSettings({ ...DEFAULT_SETTINGS, filter_search_type: [sc.filter] });
+      for (const rt of sc.resultTypes) {
+        expect(shouldFilterSearchItem({ result_type: rt, title: "sample" }, cfg)).toBe(true);
+      }
+      expect(shouldFilterSearchItem({ result_type: "video", title: "normal" }, cfg)).toBe(false);
+    }
+
+    const dynCases: Array<{
+      code: string;
+      samples: Array<Parameters<typeof shouldFilterDynamicItem>[0]>;
+    }> = [
+      {
+        code: "22",
+        samples: [
+          { type: "DYNAMIC_TYPE_STORY" },
+          { modules: { module_dynamic: { major: { type: "MAJOR_TYPE_STORY" } } } },
+          { modules: { module_dynamic: { major: { archive: { badge: { text: "动态视频" } } } } } },
+        ],
+      },
+      {
+        code: "23",
+        samples: [
+          { type: "DYNAMIC_TYPE_TOPIC_RCMD" },
+          { modules: { module_dynamic: { major: { type: "MAJOR_TYPE_TOPIC" } } } },
+        ],
+      },
+      {
+        code: "24",
+        samples: [
+          { type: "DYNAMIC_TYPE_UPOWER_ARCHIVE" },
+          { type: "DYNAMIC_TYPE_COUR_UP" },
+          { modules: { module_dynamic: { major: { type: "MAJOR_TYPE_UPOWER_COMMON" } } } },
+          { modules: { module_dynamic: { additional: { type: "ADDITIONAL_TYPE_UPOWER_LOTTERY" } } } },
+        ],
+      },
+      {
+        code: "25",
+        samples: [
+          { type: "DYNAMIC_TYPE_TOPIC_SET" },
+          { modules: { module_dynamic: { major: { type: "MAJOR_TYPE_TOPIC_SET" } } } },
+        ],
+      },
+      {
+        code: "26",
+        samples: [
+          { type: "DYNAMIC_TYPE_NOTICE" },
+          { type: "DYNAMIC_TYPE_NONE" },
+          { modules: { module_dynamic: { major: { type: "MAJOR_TYPE_NONE" } } } },
+        ],
+      },
+    ];
+
+    for (const dc of dynCases) {
+      const cfg = normalizeSettings({ ...DEFAULT_SETTINGS, customize_dynamic_type: [dc.code] });
+      for (const sample of dc.samples) {
+        expect(shouldFilterDynamicItem(sample, cfg)).toBe(true);
+      }
+      expect(shouldFilterDynamicItem({ type: "DYNAMIC_TYPE_AV" }, cfg)).toBe(false);
+    }
   });
 });

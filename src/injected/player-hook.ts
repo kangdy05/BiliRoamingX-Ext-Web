@@ -10,9 +10,9 @@
 
 import { renderDownloadTemplate } from "../core/downloader.js";
 import { cleanBiliUrlSync } from "../core/share-purify.js";
-import { assToBcc, bccToSrt, vttOrSrtToBcc } from "../core/translators.js";
+import { assToBcc, bccToSrt, vttOrSrtToBcc } from "../core/subtitle-formats.js";
 import { bv2av, BV_REGEX } from "../shared/bv-av.js";
-import type { SubtitleCue } from "../shared/messages.js";
+import type { Aria2StreamItem, SubtitleCue, ThHistoryEntry } from "../shared/messages.js";
 import {
   callBg,
   getSettings,
@@ -25,14 +25,19 @@ import {
   setImportedSubtitle,
 } from "./runtime-state.js";
 
-let lastVideoKey = "";
+let lastVideoKey = typeof location !== "undefined" ? `${location.pathname}${location.search}` : "";
 let autoLikedKey = "";
 let activeVideoEl: HTMLVideoElement | null = null;
 let importedOverlayEl: HTMLDivElement | null = null;
 let longPressActive = false;
+let longPressTriggered = false;
+let arrowRightDown = false;
 let preLongPressRate = 1;
 let longPressTimer: number | null = null;
 let pageHydrated = false;
+let thHistoryRestoredKey = "";
+let lastThSaveAt = 0;
+const decoratedTextNodes = new WeakSet<Text>();
 
 function getCurrentVideoMeta(): {
   bvid: string;
@@ -126,13 +131,33 @@ async function executeExternalDownload(
   }
 
   if (mode === "aria2") {
-    const targetUrl = runtimeState.latestPlayableStreamUrl || meta.cleanUrl;
-    const safeName = `${(meta.title || meta.bvid || "bilibili_video").replace(/[\\/:*?"<>|]/g, "_")}.m4s`;
+    const safeBase = (meta.title || meta.bvid || "bilibili_video").replace(/[\\/:*?"<>|]/g, "_");
+    const streams: Aria2StreamItem[] = [];
+    if (runtimeState.latestVideoStreamUrl) {
+      streams.push({
+        url: runtimeState.latestVideoStreamUrl,
+        filename: `${safeBase}.video.m4s`,
+      });
+      if (runtimeState.latestAudioStreamUrl) {
+        streams.push({
+          url: runtimeState.latestAudioStreamUrl,
+          filename: `${safeBase}.audio.m4s`,
+        });
+      }
+    } else if (runtimeState.latestProgressiveStreamUrl) {
+      streams.push({
+        url: runtimeState.latestProgressiveStreamUrl,
+        filename: `${safeBase}.mp4`,
+      });
+    } else {
+      showToast("尚未捕获到媒体直链，请稍候播放加载或改用复制 BBDown/yt-dlp 命令");
+      return;
+    }
+
     showToast("正在推送下载任务到 Aria2 / Motrix RPC…", { durationMs: 2200 });
     const res = await callBg<{ ok: boolean; message: string }>({
       type: "EXTERNAL_DOWNLOAD_ARIA2",
-      url: targetUrl,
-      filename: runtimeState.latestPlayableStreamUrl ? safeName : undefined,
+      streams,
       referer: "https://www.bilibili.com/",
     });
     showToast(res.data?.message || res.error || "Aria2 推送完成", { durationMs: 4200 });
@@ -237,7 +262,7 @@ function openSubtitleModal(): void {
     </h3>
     <div class="brx-modal-meta">
       <div>支持导入本地 <code>.ass</code> / <code>.srt</code> / <code>.vtt</code> / <code>.bcc</code>(.json) 字幕文件，立即叠加显示在播放器中。</div>
-      <div style="margin-top:6px;">当前可导出字幕条数：<strong>${currentCues?.length ?? 0}</strong></div>
+      <div style="margin-top:6px;">当前可导出字幕条数：<strong id="brx-sub-count">${currentCues?.length ?? 0}</strong></div>
     </div>
     <input type="file" id="brx-sub-file-input" accept=".ass,.srt,.vtt,.bcc,.json" style="width:100%;margin-bottom:8px;" />
     <div class="brx-modal-actions">
@@ -506,7 +531,54 @@ function bindVideoElement(video: HTMLVideoElement): void {
     }
   };
 
-  video.addEventListener("loadedmetadata", applyInitialSpeed);
+  const restoreThHistory = () => {
+    const s = getSettings();
+    const epId = runtimeState.thUnlockedEpId ? String(runtimeState.thUnlockedEpId) : "";
+    if (!s.save_th_history || !epId) return;
+    const restoreKey = `${epId}:${location.pathname}${location.search}`;
+    if (thHistoryRestoredKey === restoreKey) return;
+    thHistoryRestoredKey = restoreKey;
+    void callBg<ThHistoryEntry | null>({
+      type: "GET_TH_HISTORY",
+      epId,
+    }).then((res) => {
+      if (!res.ok || !res.data) return;
+      const progressSec = Number(res.data.progressSec ?? 0);
+      if (
+        Number.isFinite(progressSec) &&
+        progressSec > 5 &&
+        (!Number.isFinite(video.duration) || video.duration <= 0 || progressSec < video.duration - 5)
+      ) {
+        video.currentTime = progressSec;
+      }
+    });
+  };
+
+  const saveThHistoryNow = () => {
+    const s = getSettings();
+    const epId = runtimeState.thUnlockedEpId ? String(runtimeState.thUnlockedEpId) : "";
+    if (!s.save_th_history || !epId) return;
+    const progressSec = Math.floor(video.currentTime || 0);
+    if (!Number.isFinite(progressSec) || progressSec <= 0) return;
+    lastThSaveAt = Date.now();
+    const meta = getCurrentVideoMeta();
+    const seasonMatch = location.pathname.match(/\/bangumi\/play\/ss(\d+)/);
+    void callBg({
+      type: "SAVE_TH_HISTORY",
+      entry: {
+        epId,
+        seasonId: seasonMatch?.[1],
+        cid: runtimeState.latestCid > 0 ? String(runtimeState.latestCid) : undefined,
+        progressSec,
+        title: meta.title || undefined,
+      },
+    });
+  };
+
+  video.addEventListener("loadedmetadata", () => {
+    applyInitialSpeed();
+    restoreThHistory();
+  });
   video.addEventListener("playing", () => {
     applyInitialSpeed();
     const s = getSettings();
@@ -531,8 +603,8 @@ function bindVideoElement(video: HTMLVideoElement): void {
     if (s.remember_playback_speed && video.playbackRate > 0) {
       if (Math.abs(s.selected_playback_speed - video.playbackRate) > 0.01) {
         void callBg({
-          type: "SAVE_SETTINGS",
-          patch: { selected_playback_speed: video.playbackRate },
+          type: "SAVE_PLAYER_PREF",
+          selected_playback_speed: video.playbackRate,
         });
       }
     }
@@ -540,6 +612,13 @@ function bindVideoElement(video: HTMLVideoElement): void {
 
   video.addEventListener("timeupdate", () => {
     updateImportedSubtitleOverlay(video);
+    if (!video.paused && Date.now() - lastThSaveAt >= 15_000) {
+      saveThHistoryNow();
+    }
+  });
+
+  video.addEventListener("pause", () => {
+    saveThHistoryNow();
   });
 
   video.addEventListener("ended", () => {
@@ -555,37 +634,68 @@ function bindVideoElement(video: HTMLVideoElement): void {
   applyInitialSpeed();
 }
 
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  if (
+    el.tagName === "INPUT" ||
+    el.tagName === "TEXTAREA" ||
+    el.tagName === "SELECT" ||
+    el.isContentEditable
+  ) {
+    return true;
+  }
+  return Boolean(el.closest?.('[contenteditable="true"], input, textarea, select'));
+}
+
+function resetLongPressState(): void {
+  if (longPressTimer !== null) {
+    window.clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+  arrowRightDown = false;
+  longPressTriggered = false;
+  if (longPressActive && activeVideoEl) {
+    activeVideoEl.playbackRate = preLongPressRate || 1;
+    longPressActive = false;
+  }
+}
+
 function bindLongPressControls(): void {
   // Bilibili Web uses ArrowRight long-press for speed boost (NEVER hijack Spacebar play/pause!)
   document.addEventListener(
     "keydown",
     (e) => {
       if (e.code !== "ArrowRight") return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+      if (!activeVideoEl || isEditableEventTarget(e.target)) return;
+
       const s = getSettings();
-      if (s.disable_player_long_press) {
-        if (e.repeat) {
-          e.stopImmediatePropagation();
-          e.preventDefault();
+      if (!s.disable_player_long_press && s.long_press_playback_speed <= 0) return;
+
+      // Always intercept ArrowRight so Bilibili's native 3.0x long-press timer never starts
+      e.stopImmediatePropagation();
+      e.preventDefault();
+
+      if (!e.repeat) {
+        arrowRightDown = true;
+        preLongPressRate = activeVideoEl.playbackRate || 1;
+        longPressTriggered = false;
+        if (longPressTimer !== null) {
+          window.clearTimeout(longPressTimer);
+          longPressTimer = null;
         }
-        return;
-      }
-      if (!e.repeat && s.long_press_playback_speed > 0 && activeVideoEl) {
-        longPressTimer = window.setTimeout(() => {
-          if (!activeVideoEl) return;
-          longPressActive = true;
-          preLongPressRate = activeVideoEl.playbackRate;
-          activeVideoEl.playbackRate = s.long_press_playback_speed;
-          showToast(`长按右方向键倍速 ${s.long_press_playback_speed}x`, { durationMs: 1200 });
-        }, 380);
+        if (!s.disable_player_long_press && s.long_press_playback_speed > 0) {
+          const targetSpeed = s.long_press_playback_speed;
+          longPressTimer = window.setTimeout(() => {
+            longPressTimer = null;
+            if (!activeVideoEl) return;
+            longPressTriggered = true;
+            longPressActive = true;
+            activeVideoEl.playbackRate = targetSpeed;
+            showToast(`长按右方向键倍速 ${targetSpeed}x`, { durationMs: 1200 });
+          }, 280);
+        }
       }
     },
     true
@@ -595,22 +705,134 @@ function bindLongPressControls(): void {
     "keyup",
     (e) => {
       if (e.code !== "ArrowRight") return;
+      const s = getSettings();
+      const activeControl =
+        arrowRightDown ||
+        longPressActive ||
+        longPressTimer !== null ||
+        ((s.disable_player_long_press || s.long_press_playback_speed > 0) &&
+          Boolean(activeVideoEl) &&
+          !isEditableEventTarget(e.target) &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          !e.metaKey &&
+          !e.shiftKey);
+      if (!activeControl) return;
+
+      e.stopImmediatePropagation();
+      e.preventDefault();
       if (longPressTimer !== null) {
         window.clearTimeout(longPressTimer);
         longPressTimer = null;
       }
+
+      const wasDown = arrowRightDown;
+      arrowRightDown = false;
+
       if (longPressActive && activeVideoEl) {
         activeVideoEl.playbackRate = preLongPressRate || 1;
         longPressActive = false;
+      } else if (wasDown && !longPressTriggered && activeVideoEl) {
+        const dur = Number.isFinite(activeVideoEl.duration) ? activeVideoEl.duration : Infinity;
+        activeVideoEl.currentTime = Math.min(dur, activeVideoEl.currentTime + 5);
       }
+      longPressTriggered = false;
     },
     true
   );
+
+  window.addEventListener("blur", resetLongPressState);
 }
 
 // =========================================================================
-// Time Airborne (clickable timestamp jumps in description & legacy comments)
+// Time Airborne (clickable timestamp jumps in description & comments / Shadow DOM)
 // =========================================================================
+export function decorateElementTimestamps(root: HTMLElement | ShadowRoot): void {
+  const tsRegex = /\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b/g;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const tn = node as Text;
+      if (decoratedTextNodes.has(tn)) return NodeFilter.FILTER_REJECT;
+      const parentEl = tn.parentElement;
+      if (parentEl) {
+        if (parentEl.closest("a, button, code, script, style, textarea, input, .brx-airborne-chip")) {
+          return NodeFilter.FILTER_REJECT;
+        }
+      } else if (tn.parentNode !== root) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      if (!tn.nodeValue || !/\d{1,2}:\d{2}/.test(tn.nodeValue)) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+
+  const textNodes: Text[] = [];
+  let cur: Node | null;
+  while ((cur = walker.nextNode())) {
+    textNodes.push(cur as Text);
+  }
+
+  for (const tn of textNodes) {
+    const raw = tn.nodeValue ?? "";
+    tsRegex.lastIndex = 0;
+    const matches: Array<{ text: string; start: number; end: number; sec: number }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = tsRegex.exec(raw)) !== null) {
+      const mm = Number(m[2]);
+      const ss = m[3] !== undefined ? Number(m[3]) : Number(m[2]);
+      if (m[3] !== undefined ? mm >= 60 || ss >= 60 : ss >= 60) continue;
+      const sec = m[3]
+        ? Number(m[1]) * 3600 + mm * 60 + ss
+        : Number(m[1]) * 60 + ss;
+      if (!Number.isFinite(sec) || sec < 0) continue;
+      matches.push({ text: m[0], start: m.index, end: m.index + m[0].length, sec });
+    }
+
+    if (!matches.length) {
+      decoratedTextNodes.add(tn);
+      continue;
+    }
+
+    const frag = document.createDocumentFragment();
+    let cursor = 0;
+    for (const item of matches) {
+      const before = raw.slice(cursor, item.end);
+      const beforeNode = document.createTextNode(before);
+      decoratedTextNodes.add(beforeNode);
+      frag.appendChild(beforeNode);
+
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "brx-airborne-chip";
+      chip.textContent = `✈ 空降 ${item.text}`;
+      chip.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const v =
+          activeVideoEl ||
+          document.querySelector<HTMLVideoElement>(".bpx-player-video-wrap video, video");
+        if (v) {
+          v.currentTime = item.sec;
+          void v.play()?.catch(() => {});
+          showToast(`已空降至 ${item.text}`);
+        }
+      });
+      frag.appendChild(chip);
+      cursor = item.end;
+    }
+
+    if (cursor < raw.length) {
+      const tailNode = document.createTextNode(raw.slice(cursor));
+      decoratedTextNodes.add(tailNode);
+      frag.appendChild(tailNode);
+    }
+
+    tn.parentNode?.replaceChild(frag, tn);
+  }
+}
+
 function bindTimeAirborne(): void {
   if (!pageHydrated) return;
   const s = getSettings();
@@ -618,34 +840,8 @@ function bindTimeAirborne(): void {
   const targets = document.querySelectorAll<HTMLElement>(
     ".desc-info-text, .reply-content"
   );
-  const tsRegex = /\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b/;
-
   for (const el of targets) {
-    if (el.dataset.brxAirborneDone) continue;
-    el.dataset.brxAirborneDone = "1";
-    const text = el.textContent ?? "";
-    const m = text.match(tsRegex);
-    if (!m) continue;
-    const sec = m[3]
-      ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])
-      : Number(m[1]) * 60 + Number(m[2]);
-    if (!Number.isFinite(sec) || sec <= 0) continue;
-
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "brx-airborne-chip";
-    chip.textContent = `✈ 空降 ${m[0]}`;
-    chip.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const v = document.querySelector<HTMLVideoElement>("video");
-      if (v) {
-        v.currentTime = sec;
-        void v.play().catch(() => {});
-        showToast(`已空降至 ${m[0]}`);
-      }
-    });
-    el.appendChild(chip);
+    decorateElementTimestamps(el);
   }
 }
 
@@ -770,8 +966,16 @@ export function initPlayerHook(): void {
     const key = `${location.pathname}${location.search}`;
     if (key !== lastVideoKey) {
       lastVideoKey = key;
-      runtimeState.latestPlayableStreamUrl = "";
-      runtimeState.latestSubtitleBcc = null;
+      thHistoryRestoredKey = "";
+      if (runtimeState.streamCapturedAtUrl !== key) {
+        runtimeState.latestPlayableStreamUrl = "";
+        runtimeState.latestVideoStreamUrl = "";
+        runtimeState.latestAudioStreamUrl = "";
+        runtimeState.latestProgressiveStreamUrl = "";
+      }
+      if (runtimeState.subtitleCapturedAtUrl !== key) {
+        runtimeState.latestSubtitleBcc = null;
+      }
     }
 
     const v = document.querySelector<HTMLVideoElement>(".bpx-player-video-wrap video, video");

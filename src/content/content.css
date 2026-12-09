@@ -187,6 +187,7 @@
   min-width: 5px;
   border-radius: 2px;
   opacity: 0.96;
+  z-index: 2;
 }
 
 .brx-sb-skip-pill {
@@ -383,11 +384,14 @@
   display: inline-flex;
   align-items: center;
   margin-left: 6px;
+  margin-right: 4px;
   padding: 1px 6px;
   border-radius: 4px;
   background: rgba(251, 114, 153, 0.14);
   color: #fb7299;
   font-size: 11.5px;
+  line-height: 1.4;
+  vertical-align: middle;
   cursor: pointer;
   border: none;
 }

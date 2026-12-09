@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "哔哩漫游X 扩展版 (BiliRoamingX-Ext Web)",
   "short_name": "漫游X Web",
-  "version": "1.28.7.2",
+  "version": "1.28.7.3",
   "description": "修改版哔哩漫游X（v1.28.7 + 5项扩展）网页端完整移植：去PCDN与多UPOS滑窗流加速、AI字幕翻译、Re:BSB与AI本地空降、5B币自动充电、外部下载器、地区解锁与全分区净化。",
   "icons": {
     "16": "icons/icon16.png",
@@ -42,8 +42,7 @@
     "*://*.hdslb.com/*",
     "*://*.akamaized.net/*",
     "*://b23.tv/*",
-    "http://127.0.0.1/*",
-    "http://localhost/*",
+    "http://*/*",
     "https://*/*"
   ],
   "content_scripts": [
@@ -63,7 +62,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["options.html", "options.js", "options.css", "icons/*.png"],
+      "resources": ["icons/*.png"],
       "matches": ["*://*.bilibili.com/*"]
     }
   ]

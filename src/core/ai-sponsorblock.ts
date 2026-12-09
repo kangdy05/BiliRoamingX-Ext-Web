@@ -9,7 +9,14 @@
 
 import { extractVideoQuery } from "../shared/bv-av.js";
 import type { SponsorSegment, SubtitleCue, SubtitleTrackRef } from "../shared/messages.js";
-import { callChatWithFallback, extractJsonPayload, isAiConfigReady, ResolvedAiConfig } from "./ai-client.js";
+import { STORAGE_KEY_AI_SB_CACHE } from "../shared/settings.js";
+import {
+  callChatWithFallback,
+  extractJsonPayload,
+  isAiConfigReady,
+  ResolvedAiConfig,
+  SPONSOR_SEGMENTS_SCHEMA,
+} from "./ai-client.js";
 import { buildSignedWbiQuery } from "./wbi.js";
 
 export const LOCAL_UUID_PREFIX = "ai-local-";
@@ -62,12 +69,109 @@ interface CacheEntry {
 }
 
 const resultCache = new Map<string, CacheEntry>();
+let cacheHydrated = false;
+let hydratePromise: Promise<void> | null = null;
 
-export function clearAiSbCache(): void {
-  resultCache.clear();
+function hasChromeLocalStorage(): boolean {
+  return typeof chrome !== "undefined" && Boolean(chrome.storage?.local);
 }
 
-export function getAiSbCacheSize(): number {
+async function persistCache(): Promise<void> {
+  if (!hasChromeLocalStorage()) return;
+  try {
+    const serialized: Record<string, CacheEntry> = {};
+    for (const [k, v] of resultCache.entries()) {
+      serialized[k] = v;
+    }
+    await chrome.storage.local.set({ [STORAGE_KEY_AI_SB_CACHE]: serialized });
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function ensureCacheHydrated(): Promise<void> {
+  if (cacheHydrated) return;
+  if (hydratePromise) return hydratePromise;
+  hydratePromise = (async () => {
+    try {
+      if (!hasChromeLocalStorage()) {
+        cacheHydrated = true;
+        return;
+      }
+      const res = await chrome.storage.local.get(STORAGE_KEY_AI_SB_CACHE);
+      const raw = res?.[STORAGE_KEY_AI_SB_CACHE];
+      const now = Date.now();
+      let pruned = false;
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        for (const [k, v] of Object.entries(raw as Record<string, CacheEntry>)) {
+          if (
+            !v ||
+            typeof v !== "object" ||
+            !Array.isArray(v.segments) ||
+            typeof v.timestampMs !== "number" ||
+            now - v.timestampMs > RESULT_CACHE_TTL_MS
+          ) {
+            pruned = true;
+            continue;
+          }
+          if (!resultCache.has(k)) {
+            resultCache.set(k, {
+              segments: v.segments,
+              durationSec: Number(v.durationSec) || 0,
+              timestampMs: v.timestampMs,
+            });
+          }
+        }
+      }
+      while (resultCache.size > MAX_RESULT_CACHE) {
+        const firstKey = resultCache.keys().next().value;
+        if (firstKey !== undefined) {
+          resultCache.delete(firstKey);
+          pruned = true;
+        } else {
+          break;
+        }
+      }
+      cacheHydrated = true;
+      if (pruned) {
+        await persistCache();
+      }
+    } catch {
+      cacheHydrated = true;
+    } finally {
+      hydratePromise = null;
+    }
+  })();
+  return hydratePromise;
+}
+
+export async function clearAiSbCache(): Promise<void> {
+  if (hydratePromise) {
+    await hydratePromise.catch(() => {});
+  }
+  resultCache.clear();
+  cacheHydrated = false;
+  if (!hasChromeLocalStorage()) return;
+  try {
+    await chrome.storage.local.remove(STORAGE_KEY_AI_SB_CACHE);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function getAiSbCacheSize(): Promise<number> {
+  await ensureCacheHydrated();
+  const now = Date.now();
+  let pruned = false;
+  for (const [k, v] of resultCache.entries()) {
+    if (now - v.timestampMs > RESULT_CACHE_TTL_MS) {
+      resultCache.delete(k);
+      pruned = true;
+    }
+  }
+  if (pruned) {
+    await persistCache();
+  }
   return resultCache.size;
 }
 
@@ -76,6 +180,7 @@ function getCached(key: string): CacheEntry | null {
   if (!entry) return null;
   if (Date.now() - entry.timestampMs > RESULT_CACHE_TTL_MS) {
     resultCache.delete(key);
+    void persistCache();
     return null;
   }
   // LRU refresh
@@ -84,7 +189,7 @@ function getCached(key: string): CacheEntry | null {
   return entry;
 }
 
-function putCached(key: string, segments: DetectedSegment[], durationSec: number): void {
+async function putCached(key: string, segments: DetectedSegment[], durationSec: number): Promise<void> {
   if (resultCache.has(key)) resultCache.delete(key);
   resultCache.set(key, { segments, durationSec, timestampMs: Date.now() });
   while (resultCache.size > MAX_RESULT_CACHE) {
@@ -92,6 +197,7 @@ function putCached(key: string, segments: DetectedSegment[], durationSec: number
     if (firstKey !== undefined) resultCache.delete(firstKey);
     else break;
   }
+  await persistCache();
 }
 
 export function parseAiSbCategories(csv: string | undefined): Set<string> {
@@ -377,6 +483,7 @@ export async function detectSegmentsFromSubtitles(params: {
       systemPrompt: AI_SB_SYSTEM_PROMPT,
       userContent: userMsg,
       rfMode: config.rfMode,
+      jsonSchema: SPONSOR_SEGMENTS_SCHEMA,
       temperature: 0.1,
       timeoutMs: AI_READ_TIMEOUT_MS,
       fetchFn,
@@ -417,10 +524,9 @@ export async function fetchSubtitleTracksFromWebApi(
   cid: number,
   fetchFn: typeof fetch = fetch
 ): Promise<SubtitleTrackRef[]> {
-  const parseResp = (json: unknown): SubtitleTrackRef[] => {
-    const root = json as { code?: number; data?: { subtitle?: { subtitles?: Array<{ lan?: string; lan_doc?: string; subtitle_url?: string }> } } };
-    if (root?.code !== 0) return [];
-    const arr = root?.data?.subtitle?.subtitles;
+  const mapSubtitles = (
+    arr: Array<{ lan?: string; lan_doc?: string; subtitle_url?: string }> | undefined
+  ): SubtitleTrackRef[] => {
     if (!Array.isArray(arr)) return [];
     return arr
       .map((item) => ({
@@ -429,6 +535,15 @@ export async function fetchSubtitleTracksFromWebApi(
         url: normalizeSubtitleUrl(item.subtitle_url),
       }))
       .filter((t) => Boolean(t.url));
+  };
+
+  const parseResp = (json: unknown): SubtitleTrackRef[] => {
+    const root = json as {
+      code?: number;
+      data?: { subtitle?: { subtitles?: Array<{ lan?: string; lan_doc?: string; subtitle_url?: string }> } };
+    };
+    if (root?.code !== 0) return [];
+    return mapSubtitles(root?.data?.subtitle?.subtitles);
   };
 
   try {
@@ -448,9 +563,33 @@ export async function fetchSubtitleTracksFromWebApi(
     const resp = await fetchFn(`https://api.bilibili.com/x/player/v2?aid=${aid}&cid=${cid}`, {
       credentials: "include",
     });
-    if (resp.ok) return parseResp(await resp.json());
+    if (resp.ok) {
+      const tracks = parseResp(await resp.json());
+      if (tracks.length > 0) return tracks;
+    }
   } catch {
-    // ignore
+    // fallback below
+  }
+
+  if (cid > 0) {
+    try {
+      const resp = await fetchFn(
+        `https://api.bilibili.com/x/v2/subtitle/web/view?oid=${cid}&type=1`,
+        { credentials: "include" }
+      );
+      if (resp.ok) {
+        const root = (await resp.json()) as {
+          code?: number;
+          data?: { subtitles?: Array<{ lan?: string; lan_doc?: string; subtitle_url?: string }> };
+        };
+        if (root?.code === 0) {
+          const tracks = mapSubtitles(root?.data?.subtitles);
+          if (tracks.length > 0) return tracks;
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
   return [];
 }
@@ -488,6 +627,7 @@ export async function detectSponsorSegmentsWithAi(params: {
   const allowed = parseAiSbCategories(params.categoriesCsv);
   if (allowed.size === 0) return [];
 
+  await ensureCacheHydrated();
   const cacheKey = `${params.aid}:${params.cid}:${params.categoriesCsv}`;
   if (!params.skipCache) {
     const cached = getCached(cacheKey);
@@ -503,13 +643,13 @@ export async function detectSponsorSegmentsWithAi(params: {
   }
   const best = pickBestSubtitleTrack(tracks);
   if (!best) {
-    putCached(cacheKey, [], params.durationSec);
+    await putCached(cacheKey, [], params.durationSec);
     return [];
   }
 
   const lines = await downloadSubtitleLines(best.url, fetchFn);
   if (!lines.length) {
-    putCached(cacheKey, [], params.durationSec);
+    await putCached(cacheKey, [], params.durationSec);
     return [];
   }
 
@@ -523,7 +663,7 @@ export async function detectSponsorSegmentsWithAi(params: {
     lines,
     fetchFn,
   });
-  putCached(cacheKey, detected, durSec);
+  await putCached(cacheKey, detected, durSec);
   return toSponsorSegments(params.cid, detected, durSec, allowed);
 }
 

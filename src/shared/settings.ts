@@ -518,6 +518,82 @@ export function normalizeSettings(partial: Partial<RoamingSettings> | null | und
   return base;
 }
 
+export type RedactedSettingKeys =
+  | "ai_provider_configs"
+  | "ai_subtitle_translation_prompt"
+  | "ai_video_filter_prompt"
+  | "external_downloader_aria2_rpc"
+  | "external_downloader_aria2_secret"
+  | "cn_server"
+  | "hk_server"
+  | "tw_server"
+  | "th_server"
+  | "area_pac_hk_proxy"
+  | "area_pac_tw_proxy"
+  | "area_pac_th_proxy"
+  | "area_pac_cn_proxy"
+  | "ext_auto_charge_5b_uid"
+  | "ext_auto_charge_5b_uname"
+  | "ext_auto_charge_5b_last_log";
+
+export interface PublicPageSettings extends Omit<RoamingSettings, RedactedSettingKeys> {
+  has_ai_configured: boolean;
+  has_ai_video_filter_prompt: boolean;
+  has_area_servers: boolean;
+}
+
+const REDACTED_KEYS: readonly RedactedSettingKeys[] = [
+  "ai_provider_configs",
+  "ai_subtitle_translation_prompt",
+  "ai_video_filter_prompt",
+  "external_downloader_aria2_rpc",
+  "external_downloader_aria2_secret",
+  "cn_server",
+  "hk_server",
+  "tw_server",
+  "th_server",
+  "area_pac_hk_proxy",
+  "area_pac_tw_proxy",
+  "area_pac_th_proxy",
+  "area_pac_cn_proxy",
+  "ext_auto_charge_5b_uid",
+  "ext_auto_charge_5b_uname",
+  "ext_auto_charge_5b_last_log",
+];
+
+function isLocalPrivateHttpEndpoint(raw: string): boolean {
+  return /^http:\/\/(127\.0\.0\.1|localhost|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(raw.trim());
+}
+
+export function sanitizeSettingsForPage(raw: Partial<RoamingSettings> | RoamingSettings): PublicPageSettings {
+  const s = normalizeSettings(raw);
+  const active =
+    s.ai_provider_configs.providers.find((p) => p.id === s.ai_provider_configs.selectedId) ??
+    s.ai_provider_configs.providers[0];
+  const hasAiConfigured = Boolean(
+    active &&
+      active.baseUrl?.trim() &&
+      active.model?.trim() &&
+      (active.apiKey?.trim() || isLocalPrivateHttpEndpoint(active.baseUrl))
+  );
+
+  const clone = { ...s } as Record<string, unknown>;
+  for (const key of REDACTED_KEYS) {
+    delete clone[key];
+  }
+
+  return {
+    ...(clone as Omit<RoamingSettings, RedactedSettingKeys>),
+    has_ai_configured: hasAiConfigured,
+    has_ai_video_filter_prompt: Boolean(s.ai_video_filter_prompt?.trim()),
+    has_area_servers: Boolean(
+      s.cn_server?.trim() || s.hk_server?.trim() || s.tw_server?.trim() || s.th_server?.trim()
+    ),
+  };
+}
+
 export const STORAGE_KEY_SETTINGS = "biliroamingx_ext_settings_v1";
 export const STORAGE_KEY_CHARGE_DONE_PREFIX = "ext_auto_charge_done_";
 export const STORAGE_KEY_TH_HISTORY = "biliroamingx_th_history_v1";
+export const STORAGE_KEY_AI_SB_CACHE = "biliroamingx_ai_sb_cache_v1";
+export const STORAGE_KEY_DEBUG_LOGS = "biliroamingx_debug_logs_v1";

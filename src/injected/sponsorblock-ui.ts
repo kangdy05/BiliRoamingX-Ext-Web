@@ -29,8 +29,14 @@ let currentLoadedKey = "";
 let activeSegments: SponsorSegment[] = [];
 let activeSource: "remote" | "ai-local" | "none" = "none";
 let skippedUuids = new Set<string>();
+let muteToastShownUuids = new Set<string>();
+let muteDismissedUuids = new Set<string>();
+let activeMutedSegUuid = "";
+let preMuteState = false;
+let fullToastShownKey = "";
 let currentPillUuid = "";
 let fetchInProgressKey = "";
+let boundVideoEl: HTMLVideoElement | null = null;
 
 function getVideoIdentity(): {
   bvid: string;
@@ -62,10 +68,15 @@ function getVideoIdentity(): {
   }).__INITIAL_STATE__;
 
   const bvFromUrl = location.href.match(BV_REGEX)?.[0] ?? "";
-  const bvid = bvFromUrl || init?.bvid || init?.videoData?.bvid || init?.epInfo?.bvid || "";
+  const initBvid = init?.bvid || init?.videoData?.bvid || init?.epInfo?.bvid || "";
+  const initMatchesUrl = !bvFromUrl || !initBvid || initBvid === bvFromUrl;
+
+  const bvid = bvFromUrl || (initMatchesUrl ? initBvid : "");
   if (!bvid) return null;
 
-  let aid = Number(init?.aid || init?.videoData?.aid || init?.epInfo?.aid || 0);
+  let aid = initMatchesUrl
+    ? Number(init?.aid || init?.videoData?.aid || init?.epInfo?.aid || 0)
+    : 0;
   if (!aid && bvid) {
     try {
       aid = bv2av(bvid);
@@ -73,29 +84,53 @@ function getVideoIdentity(): {
       aid = 0;
     }
   }
-  const pNum = Number(new URLSearchParams(location.search).get("p") || init?.p || 1);
-  const pageCid = init?.videoData?.pages?.find((pg) => pg.page === pNum)?.cid ?? 0;
-  const cid = Number(
-    (runtimeState.latestAid === aid && runtimeState.latestCid > 0
-      ? runtimeState.latestCid
-      : pageCid || init?.videoData?.cid || init?.epInfo?.cid) || 0
-  );
+
+  let cid = 0;
+  if (initMatchesUrl) {
+    const pNum = Number(new URLSearchParams(location.search).get("p") || init?.p || 1);
+    const pageCid = init?.videoData?.pages?.find((pg) => pg.page === pNum)?.cid ?? 0;
+    cid = Number(
+      (runtimeState.latestAid === aid && runtimeState.latestCid > 0
+        ? runtimeState.latestCid
+        : pageCid || init?.videoData?.cid || init?.epInfo?.cid) || 0
+    );
+  } else {
+    cid =
+      runtimeState.latestAid === aid && runtimeState.latestCid > 0
+        ? runtimeState.latestCid
+        : 0;
+  }
+
+  if (cid <= 0) return null;
+
   const videoEl = document.querySelector<HTMLVideoElement>(".bpx-player-video-wrap video, video");
   const durationSec = Math.round(
     (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0
       ? videoEl.duration
-      : Number(init?.videoData?.duration || init?.epInfo?.duration || 0)) || 0
+      : initMatchesUrl
+        ? Number(init?.videoData?.duration || init?.epInfo?.duration || 0)
+        : 0) || 0
   );
   const title =
-    init?.videoData?.title ||
-    init?.epInfo?.longTitle ||
+    (initMatchesUrl ? init?.videoData?.title || init?.epInfo?.longTitle : "") ||
+    runtimeState.latestVideoTitle ||
     document.querySelector<HTMLElement>("h1.video-title, h1")?.textContent?.trim() ||
     document.title.replace(/_哔哩哔哩_bilibili$/, "").trim();
 
   return { bvid, aid, cid, durationSec, title, isPgc };
 }
 
+function restoreMutedIfActive(): void {
+  if (!activeMutedSegUuid) return;
+  const video = document.querySelector<HTMLVideoElement>(".bpx-player-video-wrap video, video");
+  if (video) {
+    video.muted = preMuteState;
+  }
+  activeMutedSegUuid = "";
+}
+
 function clearSponsorUi(): void {
+  restoreMutedIfActive();
   document.querySelector(".brx-sb-bar-overlay")?.remove();
   document.querySelector(".brx-sb-skip-pill")?.remove();
   document.querySelector(".brx-sb-net-duration")?.remove();
@@ -107,6 +142,21 @@ function formatDuration(sec: number): string {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+function maybeShowFullVideoToast(): void {
+  if (!currentLoadedKey || fullToastShownKey === currentLoadedKey) return;
+  const s = getSettings();
+  if (!s.sb_enabled) return;
+  const hasVisibleFull = activeSegments.some(
+    (seg) =>
+      seg.actionType === "full" &&
+      (s.sb_category_actions[seg.category] ?? "manual_skip") !== "ignore"
+  );
+  if (hasVisibleFull) {
+    fullToastShownKey = currentLoadedKey;
+    showToast("⚠️ 空降助手：该视频标记为整片恰饭/推广", { durationMs: 4500 });
+  }
 }
 
 function renderProgressMarkers(): void {
@@ -126,35 +176,71 @@ function renderProgressMarkers(): void {
     document.querySelector<HTMLElement>(".bpx-player-progress-wrap");
   if (!bar) return;
 
-  let overlay = bar.querySelector<HTMLDivElement>(".brx-sb-bar-overlay");
-  if (!overlay) {
-    overlay = document.createElement("div");
-    overlay.className = "brx-sb-bar-overlay";
-    bar.appendChild(overlay);
-  }
-  overlay.innerHTML = "";
-
+  const visibleItems: Array<{
+    seg: SponsorSegment;
+    action: string;
+    color: string;
+    start: number;
+    end: number;
+  }> = [];
   let skippableSec = 0;
+
   for (const seg of activeSegments) {
     const action = s.sb_category_actions[seg.category] ?? "manual_skip";
     if (action === "ignore") continue;
 
     const start = Math.max(0, Math.min(duration, seg.segment[0]));
     const end = Math.max(start, Math.min(duration, seg.segment[1]));
-    const leftPct = (start / duration) * 100;
-    const widthPct = Math.max(0.4, ((end - start) / duration) * 100);
     const color = s.sb_category_colors[seg.category] ?? "#00d400";
+    visibleItems.push({ seg, action, color, start, end });
 
-    const segEl = document.createElement("div");
-    segEl.className = `brx-sb-segment ${seg.actionType === "poi" ? "brx-sb-segment-poi" : ""}`;
-    segEl.style.left = `${leftPct.toFixed(3)}%`;
-    segEl.style.width = `${widthPct.toFixed(3)}%`;
-    segEl.style.background = color;
-    segEl.title = `${CATEGORY_LABEL_MAP.get(seg.category) ?? seg.category} (${formatDuration(start)} - ${formatDuration(end)})`;
-    overlay.appendChild(segEl);
-
-    if (action === "auto_skip" || action === "manual_skip") {
+    if (
+      seg.actionType !== "full" &&
+      seg.actionType !== "poi" &&
+      seg.actionType !== "mute" &&
+      (action === "auto_skip" || action === "manual_skip")
+    ) {
       skippableSec += Math.max(0, end - start);
+    }
+  }
+
+  const sig = [
+    duration.toFixed(1),
+    visibleItems.map((it) => `${it.seg.UUID}:${it.action}:${it.color}`).join(","),
+    s.sb_show_net_duration ? "1" : "0",
+  ].join("|");
+
+  let overlay = bar.querySelector<HTMLDivElement>(".brx-sb-bar-overlay");
+  const overlayUpToDate = Boolean(overlay && overlay.isConnected && overlay.dataset.brxSig === sig);
+
+  if (!overlayUpToDate) {
+    if (!overlay) {
+      overlay = document.createElement("div");
+      overlay.className = "brx-sb-bar-overlay";
+      bar.appendChild(overlay);
+    }
+    overlay.dataset.brxSig = sig;
+    overlay.innerHTML = "";
+
+    for (const { seg, color, start, end } of visibleItems) {
+      const leftPct = (start / duration) * 100;
+      const widthPct =
+        seg.actionType === "full" && end <= start
+          ? 100
+          : Math.max(0.4, ((end - start) / duration) * 100);
+
+      const segEl = document.createElement("div");
+      segEl.className = `brx-sb-segment ${seg.actionType === "poi" ? "brx-sb-segment-poi" : ""}`;
+      segEl.style.left = `${leftPct.toFixed(3)}%`;
+      if (seg.actionType !== "poi") {
+        segEl.style.width = `${widthPct.toFixed(3)}%`;
+      }
+      if (seg.actionType === "full") {
+        segEl.style.opacity = "0.35";
+      }
+      segEl.style.background = color;
+      segEl.title = `${CATEGORY_LABEL_MAP.get(seg.category) ?? seg.category} (${formatDuration(start)}${seg.actionType === "poi" ? "" : ` - ${formatDuration(end)}`})`;
+      overlay.appendChild(segEl);
     }
   }
 
@@ -168,9 +254,14 @@ function renderProgressMarkers(): void {
         badge.className = "brx-sb-net-duration";
         durEl.insertAdjacentElement("afterend", badge);
       }
-      badge.textContent = `(${formatDuration(Math.max(0, duration - skippableSec))})`;
-      badge.title = `空降助手净时长（可跳过 ${Math.round(skippableSec)} 秒）`;
+      const nextText = `(${formatDuration(Math.max(0, duration - skippableSec))})`;
+      if (badge.textContent !== nextText) {
+        badge.textContent = nextText;
+        badge.title = `空降助手净时长（可跳过 ${Math.round(skippableSec)} 秒）`;
+      }
     }
+  } else {
+    document.querySelector(".brx-sb-net-duration")?.remove();
   }
 }
 
@@ -204,15 +295,43 @@ function showManualSkipPill(seg: SponsorSegment, video: HTMLVideoElement): void 
   const skipBtn = document.createElement("button");
   skipBtn.type = "button";
   skipBtn.className = "brx-sb-btn";
-  skipBtn.textContent = seg.actionType === "poi" ? "跳至精彩" : "跳过";
+  if (seg.actionType === "poi") {
+    skipBtn.textContent = `跳至精彩 (${formatDuration(seg.segment[0])})`;
+  } else if (seg.actionType === "mute") {
+    skipBtn.textContent = "静音此段";
+  } else {
+    skipBtn.textContent = "跳过";
+  }
+
   skipBtn.addEventListener("click", () => {
+    if (seg.actionType === "mute") {
+      if (!activeMutedSegUuid) preMuteState = video.muted;
+      activeMutedSegUuid = seg.UUID;
+      video.muted = true;
+      pill.remove();
+      currentPillUuid = "";
+      showToast(`已静音：${label}${aiSuffix}`, {
+        actionLabel: "取消静音",
+        onAction: () => {
+          muteDismissedUuids.add(seg.UUID);
+          if (activeMutedSegUuid === seg.UUID) {
+            video.muted = preMuteState;
+            activeMutedSegUuid = "";
+          }
+        },
+      });
+      return;
+    }
+
     const prev = video.currentTime;
     const target = seg.actionType === "poi" ? seg.segment[0] : seg.segment[1];
     skippedUuids.add(seg.UUID);
     video.currentTime = target;
     pill.remove();
     currentPillUuid = "";
-    showToast(`已跳过 ${label}${aiSuffix}`, {
+    const msg =
+      seg.actionType === "poi" ? "已跳至精彩时刻" : `已跳过 ${label}${aiSuffix}`;
+    showToast(msg, {
       actionLabel: "撤销",
       onAction: () => {
         video.currentTime = prev;
@@ -258,17 +377,110 @@ async function sendVote(uuid: string, vote: 0 | 1): Promise<void> {
 
 function handlePlaybackTick(): void {
   const s = getSettings();
-  if (!s.sb_enabled || !activeSegments.length) return;
   const video = document.querySelector<HTMLVideoElement>(".bpx-player-video-wrap video, video");
-  if (!video || video.paused) return;
+  if (!video) return;
 
   const t = video.currentTime;
+
+  // Restore mute as soon as playback exits [start, end) or SponsorBlock is disabled/ignored
+  if (activeMutedSegUuid) {
+    const mutedSeg = s.sb_enabled
+      ? activeSegments.find((seg) => seg.UUID === activeMutedSegUuid)
+      : undefined;
+    const mutedAction = mutedSeg ? (s.sb_category_actions[mutedSeg.category] ?? "manual_skip") : "ignore";
+    const stillInside =
+      mutedSeg &&
+      mutedAction !== "ignore" &&
+      t >= mutedSeg.segment[0] &&
+      t < mutedSeg.segment[1];
+    if (!stillInside) {
+      video.muted = preMuteState;
+      activeMutedSegUuid = "";
+    }
+  }
+
+  if (!s.sb_enabled || !activeSegments.length || video.paused) return;
+
   let matchedManual: SponsorSegment | null = null;
 
   for (const seg of activeSegments) {
     const action = s.sb_category_actions[seg.category] ?? "manual_skip";
     if (action === "ignore") continue;
     const [start, end] = seg.segment;
+    const actionType = seg.actionType ?? "skip";
+
+    if (actionType === "full") {
+      // Never seek on full-video tags
+      continue;
+    }
+
+    if (actionType === "poi") {
+      if (action === "auto_skip" && !skippedUuids.has(seg.UUID) && t < start - 0.5 && t < 5) {
+        skippedUuids.add(seg.UUID);
+        const prev = t;
+        video.currentTime = start;
+        if (s.sb_auto_skip_toast) {
+          showToast("已跳至精彩时刻", {
+            durationMs: 4200,
+            actionLabel: "撤销",
+            onAction: () => {
+              video.currentTime = prev;
+            },
+          });
+        }
+        return;
+      }
+      if (
+        (action === "manual_skip" || action === "highlight") &&
+        !skippedUuids.has(seg.UUID) &&
+        t < start - 0.5 &&
+        t < Math.min(start, 15)
+      ) {
+        matchedManual = seg;
+        break;
+      }
+      continue;
+    }
+
+    if (actionType === "mute") {
+      if (t >= start && t < end) {
+        if (action === "auto_skip") {
+          if (activeMutedSegUuid !== seg.UUID && !muteDismissedUuids.has(seg.UUID)) {
+            if (!activeMutedSegUuid) preMuteState = video.muted;
+            activeMutedSegUuid = seg.UUID;
+            video.muted = true;
+            if (!muteToastShownUuids.has(seg.UUID)) {
+              muteToastShownUuids.add(seg.UUID);
+              const label = CATEGORY_LABEL_MAP.get(seg.category) ?? seg.category;
+              const aiTag = seg.source === "ai-local" || seg.UUID.startsWith("ai-local-") ? " [AI]" : "";
+              showToast(`已自动静音：${label}${aiTag}`, {
+                durationMs: 3600,
+                actionLabel: "取消静音",
+                onAction: () => {
+                  muteDismissedUuids.add(seg.UUID);
+                  if (activeMutedSegUuid === seg.UUID) {
+                    video.muted = preMuteState;
+                    activeMutedSegUuid = "";
+                  }
+                },
+              });
+            }
+          }
+          continue;
+        }
+        if (
+          action === "manual_skip" &&
+          activeMutedSegUuid !== seg.UUID &&
+          !muteDismissedUuids.has(seg.UUID)
+        ) {
+          matchedManual = seg;
+          break;
+        }
+      }
+      continue;
+    }
+
+    // Default "skip"
     if (t >= start && t < end - 0.35) {
       if (action === "auto_skip" && !skippedUuids.has(seg.UUID)) {
         skippedUuids.add(seg.UUID);
@@ -352,14 +564,18 @@ async function loadSegmentsForCurrentVideo(
     );
 
     if (res.ok && res.data) {
+      restoreMutedIfActive();
       currentLoadedKey = key;
       activeSegments = res.data.segments ?? [];
       activeSource = res.data.source ?? "none";
       skippedUuids = new Set();
+      muteToastShownUuids = new Set();
+      muteDismissedUuids = new Set();
       runtimeState.activeSponsorSegments = activeSegments;
       runtimeState.activeSponsorSource = activeSource;
 
       renderProgressMarkers();
+      maybeShowFullVideoToast();
 
       if (activeSource === "ai-local" && activeSegments.length > 0 && s.ext_ai_sb_toast) {
         showToast(`AI 字幕识别到 ${activeSegments.length} 个广告/推广片段`);
@@ -370,26 +586,67 @@ async function loadSegmentsForCurrentVideo(
   }
 }
 
+function ensureVideoListeners(): void {
+  const video = document.querySelector<HTMLVideoElement>(".bpx-player-video-wrap video, video");
+  if (!video || video === boundVideoEl) return;
+  boundVideoEl = video;
+  video.addEventListener("timeupdate", () => {
+    if (activeSegments.length > 0 || activeMutedSegUuid) {
+      handlePlaybackTick();
+    }
+  });
+  video.addEventListener("durationchange", () => {
+    if (activeSegments.length > 0) {
+      renderProgressMarkers();
+    }
+  });
+}
+
 export function initSponsorBlockUi(): void {
   onSettingsChange(() => {
     renderProgressMarkers();
+    maybeShowFullVideoToast();
     void loadSegmentsForCurrentVideo(undefined, false);
   });
 
   // When /x/player/wbi/v2 arrives with subtitle tracks, retry AI fallback if remote had 0 segments
   onSubtitleTracks(({ tracks }) => {
-    if (activeSegments.length === 0 && tracks.length > 0) {
+    const id = getVideoIdentity();
+    if (id && `${id.bvid}:${id.cid}` !== currentLoadedKey) {
+      void loadSegmentsForCurrentVideo(tracks, false);
+    } else if (activeSegments.length === 0 && tracks.length > 0) {
       void loadSegmentsForCurrentVideo(tracks, true);
     }
   });
 
   window.setInterval(() => {
+    ensureVideoListeners();
+    const bvFromUrl = location.href.match(BV_REGEX)?.[0] ?? "";
+    if (
+      currentLoadedKey &&
+      ((!location.pathname.startsWith("/video/") && !location.pathname.startsWith("/bangumi/play/")) ||
+        (bvFromUrl && !currentLoadedKey.startsWith(`${bvFromUrl}:`)))
+    ) {
+      currentLoadedKey = "";
+      fullToastShownKey = "";
+      activeSegments = [];
+      activeSource = "none";
+      skippedUuids = new Set();
+      muteToastShownUuids = new Set();
+      muteDismissedUuids = new Set();
+      runtimeState.activeSponsorSegments = [];
+      runtimeState.activeSponsorSource = "none";
+      clearSponsorUi();
+    }
+
     const id = getVideoIdentity();
     if (id && `${id.bvid}:${id.cid}` !== currentLoadedKey) {
       void loadSegmentsForCurrentVideo();
     }
     if (activeSegments.length > 0) {
       renderProgressMarkers();
+      handlePlaybackTick();
+    } else if (activeMutedSegUuid) {
       handlePlaybackTick();
     }
   }, 500);

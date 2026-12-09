@@ -1,13 +1,14 @@
 /**
  * Subtitle translators & format converters (exact port of BiliRoamingX Translator.kt + SubtitleHelper.kt):
  * - Microsoft Translator (Edge JWT auth + Cognitive API v3.0)
- * - Google Translator (translate_a/t + tk signature)
- * - Traditional -> Simplified Chinese (opencc-js t->cn + s2cn fixups)
- * - ASS / SRT / VTT <-> Bilibili BCC JSON conversion
+ * - Google Translator (translate_a/single?client=gtx with exact line preservation + concurrency-5 fallback)
+ * - Traditional -> Simplified Chinese (opencc-js/t2cn + s2cn fixups)
+ * - Re-exported ASS / SRT / VTT <-> Bilibili BCC JSON conversion from ./subtitle-formats.js
  */
 
-import * as OpenCC from "opencc-js";
-import type { SubtitleCue } from "../shared/messages.js";
+import * as OpenCC from "opencc-js/t2cn";
+
+export { assToBcc, bccToSrt, vttOrSrtToBcc } from "./subtitle-formats.js";
 
 // =========================================================================
 // Traditional -> Simplified Chinese (t2cn + s2cn)
@@ -16,7 +17,10 @@ let cachedConverter: ((text: string) => string) | null = null;
 
 export function convertTraditionalToSimplified(text: string): string {
   if (!cachedConverter) {
-    cachedConverter = OpenCC.Converter({ from: "twp", to: "cn" });
+    const converterFn =
+      OpenCC.Converter ??
+      (OpenCC as unknown as { default?: { Converter?: typeof OpenCC.Converter } }).default?.Converter;
+    cachedConverter = converterFn({ from: "twp", to: "cn" });
   }
   return cachedConverter(text).replace(/妳/g, "你").replace(/掰掰/g, "拜拜");
 }
@@ -89,34 +93,40 @@ export async function translateWithMicrosoft(
 }
 
 // =========================================================================
-// Google Translator (translate_a/t + tk calculation)
+// Google Translator (translate_a/single?client=gtx)
 // =========================================================================
-function rl(a: number, b: string): number {
-  let g = a;
-  for (let c = 0; c <= b.length - 2; c += 3) {
-    const d = b[c + 2];
-    const e = d >= "a" ? d.charCodeAt(0) - 87 : Number(d);
-    const f = b[c + 1] === "+" ? g >>> e : g << e;
-    g = b[c] === "+" ? (g + f) & 0xffffffff : g ^ f;
-  }
-  return g;
-}
+const GOOGLE_BATCH_MAX_LINES = 50;
+const GOOGLE_BATCH_MAX_CHARS = 3500;
+const GOOGLE_FALLBACK_CONCURRENCY = 5;
 
-function calcGoogleTk(text: string): string {
-  const hours = Math.floor(Date.now() / 3_600_000);
-  const d = hours;
-  const e = 0;
-  const bytes = new TextEncoder().encode(text);
-  let f = d;
-  for (let i = 0; i < bytes.length; i++) {
-    f += bytes[i];
-    f = rl(f, "+-a^+6");
+async function requestGoogleTranslate(
+  text: string,
+  fetchFn: typeof fetch
+): Promise<string | null> {
+  try {
+    const resp = await fetchFn(
+      "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+        },
+        body: `q=${encodeURIComponent(text)}`,
+      }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as unknown;
+    if (!Array.isArray(data) || !Array.isArray(data[0])) return null;
+    let translated = "";
+    for (const seg of data[0] as unknown[]) {
+      if (Array.isArray(seg) && typeof seg[0] === "string") {
+        translated += seg[0];
+      }
+    }
+    return translated;
+  } catch {
+    return null;
   }
-  f = rl(f, "+-3^+b+-f");
-  f ^= e;
-  if (f < 0) f = (f & 0x7fffffff) + 0x80000000;
-  f %= 1e6;
-  return `${f}.${f ^ d}`;
 }
 
 export async function translateWithGoogle(
@@ -124,181 +134,90 @@ export async function translateWithGoogle(
   fetchFn: typeof fetch = fetch
 ): Promise<string[]> {
   if (!texts.length) return [];
-  const out: string[] = [];
-  for (let i = 0; i < texts.length; i += 60) {
-    const slice = texts.slice(i, i + 60);
-    const tk = calcGoogleTk(slice.join(""));
-    const body = new URLSearchParams();
-    for (const q of slice) body.append("q", q);
-    const resp = await fetchFn(
-      `https://translate.googleapis.com/translate_a/t?sl=auto&tl=zh-CN&client=te_lib&tk=${encodeURIComponent(tk)}`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
-        },
-        body: body.toString(),
-      }
-    );
-    if (!resp.ok) return [];
-    const arr = (await resp.json()) as unknown[];
-    for (let j = 0; j < slice.length; j++) {
-      const item = arr[j];
-      if (Array.isArray(item) && typeof item[0] === "string") out.push(item[0]);
-      else if (typeof item === "string") out.push(item);
-      else out.push(slice[j]);
+
+  const out = [...texts];
+  const nonEmpty: Array<{ idx: number; text: string }> = [];
+  for (let i = 0; i < texts.length; i++) {
+    const norm = String(texts[i] ?? "").replace(/[\r\n]+/g, " ").trim();
+    if (norm) {
+      nonEmpty.push({ idx: i, text: norm });
     }
   }
-  return out;
-}
 
-// =========================================================================
-// Subtitle Format Converters (ASS / SRT / VTT <-> Bilibili BCC)
-// =========================================================================
-const ASS_STYLE_REGEX = /\{.*?\}/g;
-const VTT_SRT_TIMELINE_REGEX =
-  /(?:(\d{2,4}):)?(\d{2}):(\d{2}[.,]\d{2,3})\s*-->\s*(?:(\d{2,4}):)?(\d{2}):(\d{2}[.,]\d{2,3})/;
-const CUE_STYLE_REGEX = /(^-+\s?)|(<.*?>)|(\{.*?\})/g;
-
-export function assToBcc(ass: string): { body: SubtitleCue[] } {
-  const lines = ass.split(/\r?\n/);
-  let layerIdx = -1;
-  let startIdx = -1;
-  let endIdx = -1;
-  let textIdx = -1;
-  let formatParsed = false;
-
-  const toSec = (t: string): number => {
-    const [h, m, s] = t.trim().split(":");
-    return Number(h) * 3600 + Number(m) * 60 + Number(s);
-  };
-
-  interface Entry {
-    layer: number;
-    from: number;
-    to: number;
-    text: string;
-    handled: boolean;
+  if (nonEmpty.length === 0) {
+    return out;
   }
-  const entries: Entry[] = [];
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!formatParsed && line.startsWith("[Events]")) {
-      const fmt = lines[i + 1] ?? "";
-      if (!fmt.startsWith("Format:")) continue;
-      const names = fmt
-        .slice("Format:".length)
-        .split(",")
-        .map((s) => s.trim());
-      layerIdx = names.indexOf("Layer");
-      startIdx = names.indexOf("Start");
-      endIdx = names.indexOf("End");
-      textIdx = names.indexOf("Text");
-      if (layerIdx >= 0 && startIdx >= 0 && endIdx >= 0 && textIdx >= 0) {
-        formatParsed = true;
-      }
-    } else if (formatParsed && line.startsWith("Dialogue:")) {
-      const raw = line.slice("Dialogue:".length).trim();
-      const parts: string[] = [];
-      let rem = raw;
-      for (let k = 0; k < textIdx; k++) {
-        const comma = rem.indexOf(",");
-        if (comma < 0) break;
-        parts.push(rem.slice(0, comma));
-        rem = rem.slice(comma + 1);
-      }
-      parts.push(rem);
-      if (parts.length > textIdx) {
-        const text = parts[textIdx]
-          .replace(ASS_STYLE_REGEX, "")
-          .replace(/\\h/g, " ")
-          .replace(/\\N/gi, "\n")
-          .trim();
-        if (text) {
-          entries.push({
-            layer: Number(parts[layerIdx]) || 0,
-            from: toSec(parts[startIdx]),
-            to: toSec(parts[endIdx]),
-            text,
-            handled: false,
-          });
+  const batches: Array<Array<{ idx: number; text: string }>> = [];
+  let curBatch: Array<{ idx: number; text: string }> = [];
+  let curChars = 0;
+  for (const item of nonEmpty) {
+    const nextChars = curChars + (curBatch.length > 0 ? 1 : 0) + item.text.length;
+    if (
+      curBatch.length > 0 &&
+      (curBatch.length >= GOOGLE_BATCH_MAX_LINES || nextChars > GOOGLE_BATCH_MAX_CHARS)
+    ) {
+      batches.push(curBatch);
+      curBatch = [];
+      curChars = 0;
+    }
+    curBatch.push(item);
+    curChars += (curBatch.length > 1 ? 1 : 0) + item.text.length;
+  }
+  if (curBatch.length > 0) {
+    batches.push(curBatch);
+  }
+
+  let okCount = 0;
+  for (const batch of batches) {
+    const joined = batch.map((item) => item.text).join("\n");
+    const batchResult = await requestGoogleTranslate(joined, fetchFn);
+
+    if (batch.length === 1) {
+      if (batchResult !== null) {
+        const cleaned = batchResult.replace(/[\r\n]+/g, " ").trim();
+        if (cleaned) {
+          out[batch[0].idx] = cleaned;
+          okCount++;
         }
       }
+      continue;
     }
-  }
 
-  const body: SubtitleCue[] = [];
-  for (const e of entries) {
-    if (e.handled) continue;
-    const same = entries
-      .filter((x) => x.from === e.from && x.to === e.to)
-      .sort((a, b) => b.layer - a.layer);
-    same.forEach((x) => (x.handled = true));
-    body.push({
-      from: e.from,
-      to: e.to,
-      location: 2,
-      content: same.map((x) => x.text).join("\n"),
-    });
-  }
-  return { body };
-}
-
-export function vttOrSrtToBcc(raw: string): { body: SubtitleCue[] } {
-  const body: SubtitleCue[] = [];
-  const lines = raw.split(/\r?\n/);
-  let from = 0;
-  let to = 0;
-  let buf: string[] = [];
-  let inCue = false;
-
-  const clean = (s: string) =>
-    s
-      .replace(CUE_STYLE_REGEX, "")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&lrm;|&rlm;/g, "");
-
-  for (const line of lines) {
-    const m = line.match(VTT_SRT_TIMELINE_REGEX);
-    if (m) {
-      if (inCue && buf.length) {
-        body.push({ from, to, location: 2, content: buf.join("\n") });
+    if (batchResult !== null) {
+      const splitLines = batchResult.replace(/\r\n/g, "\n").split("\n");
+      if (
+        splitLines.length === batch.length &&
+        splitLines.every((line) => line.trim().length > 0)
+      ) {
+        for (let i = 0; i < batch.length; i++) {
+          out[batch[i].idx] = splitLines[i].trim();
+        }
+        okCount += batch.length;
+        continue;
       }
-      from = (Number(m[1] || 0) * 3600) + Number(m[2]) * 60 + Number(m[3].replace(",", "."));
-      to = (Number(m[4] || 0) * 3600) + Number(m[5]) * 60 + Number(m[6].replace(",", "."));
-      buf = [];
-      inCue = true;
-    } else if (inCue && line.trim()) {
-      buf.push(clean(line));
-    } else if (inCue && !line.trim()) {
-      if (buf.length) {
-        body.push({ from, to, location: 2, content: buf.join("\n") });
-      }
-      buf = [];
-      inCue = false;
     }
-  }
-  if (inCue && buf.length) {
-    body.push({ from, to, location: 2, content: buf.join("\n") });
-  }
-  return { body };
-}
 
-export function bccToSrt(body: SubtitleCue[]): string {
-  const fmt = (sec: number): string => {
-    const totalMs = Math.max(0, Math.round(sec * 1000));
-    const ms = totalMs % 1000;
-    const totalSec = Math.floor(totalMs / 1000);
-    const s = totalSec % 60;
-    const m = Math.floor(totalSec / 60) % 60;
-    const h = Math.floor(totalSec / 3600);
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(ms).padStart(3, "0")}`;
-  };
-  return body
-    .map((cue, idx) => `${idx + 1}\n${fmt(cue.from)} --> ${fmt(cue.to)}\n${cue.content.trim()}\n`)
-    .join("\n");
+    // Fallback to per-line translation with concurrency 5 if Google merged/split lines or batch failed
+    let cursor = 0;
+    const worker = async () => {
+      while (true) {
+        const pos = cursor++;
+        if (pos >= batch.length) break;
+        const item = batch[pos];
+        const single = await requestGoogleTranslate(item.text, fetchFn);
+        if (single !== null) {
+          const cleaned = single.replace(/[\r\n]+/g, " ").trim();
+          if (cleaned) {
+            out[item.idx] = cleaned;
+            okCount++;
+          }
+        }
+      }
+    };
+    const workers = Math.min(GOOGLE_FALLBACK_CONCURRENCY, batch.length);
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+  }
+
+  return okCount > 0 ? out : [];
 }

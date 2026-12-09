@@ -16,9 +16,11 @@ type TracksListener = (info: {
 }) => void;
 
 type ImportedSubListener = (cues: SubtitleCue[] | null) => void;
+type CommentsUpdatedListener = () => void;
 
 const tracksListeners = new Set<TracksListener>();
 const importedSubListeners = new Set<ImportedSubListener>();
+const commentsUpdatedListeners = new Set<CommentsUpdatedListener>();
 
 export const runtimeState = {
   /** Key: `${aid}:${cid}` -> subtitle tracks reported by /x/player/wbi/v2 */
@@ -28,7 +30,18 @@ export const runtimeState = {
   latestSubtitleTracks: [] as SubtitleTrackRef[],
   latestSubtitleBcc: null as SubtitleCue[] | null,
   importedSubtitleBcc: null as SubtitleCue[] | null,
-  latestPlayableStreamUrl: "",
+  latestVideoStreamUrl: "",
+  latestAudioStreamUrl: "",
+  latestProgressiveStreamUrl: "",
+  get latestPlayableStreamUrl(): string {
+    return this.latestVideoStreamUrl || this.latestProgressiveStreamUrl;
+  },
+  set latestPlayableStreamUrl(v: string) {
+    this.latestVideoStreamUrl = v;
+  },
+  streamCapturedAtUrl: "",
+  subtitleCapturedAtUrl: "",
+  thUnlockedEpId: "",
   latestVideoTitle: "",
   commentGenderMap: new Map<string, string>(),
   aiBlockedBvs: new Set<string>(),
@@ -74,4 +87,19 @@ export function setImportedSubtitle(cues: SubtitleCue[] | null): void {
 export function onImportedSubtitle(fn: ImportedSubListener): () => void {
   importedSubListeners.add(fn);
   return () => importedSubListeners.delete(fn);
+}
+
+export function onCommentsUpdated(fn: CommentsUpdatedListener): () => void {
+  commentsUpdatedListeners.add(fn);
+  return () => commentsUpdatedListeners.delete(fn);
+}
+
+export function emitCommentsUpdated(): void {
+  for (const fn of commentsUpdatedListeners) {
+    try {
+      fn();
+    } catch {
+      // ignore
+    }
+  }
 }

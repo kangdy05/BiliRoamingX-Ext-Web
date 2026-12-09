@@ -10,16 +10,44 @@
  * - Wires fix_space, live_no_block, and number_format
  */
 
-import type { RoamingSettings } from "../shared/settings.js";
+import type { PublicPageSettings, RoamingSettings } from "../shared/settings.js";
 import { getSettings, onSettingsChange, showToast } from "./bridge-client.js";
-import { runtimeState } from "./runtime-state.js";
+import { decorateElementTimestamps } from "./player-hook.js";
+import { onCommentsUpdated, runtimeState } from "./runtime-state.js";
 
 const STYLE_ELEMENT_ID = "brx-dynamic-css";
 const SHADOW_STYLE_ID = "brx-shadow-css";
 
+type PageSettings = RoamingSettings | PublicPageSettings;
+
 let dynamicVideoTabSwitched = false;
 let liveDblClickBound = false;
 let domHydrated = false;
+let lastCssScopeKey = "";
+let shadowPassScheduled = false;
+const observedShadowRoots = new WeakSet<ShadowRoot>();
+
+const SHADOW_AIRBORNE_CHIP_CSS = `
+.brx-airborne-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  margin-right: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(251, 114, 153, 0.14);
+  color: #fb7299;
+  font-size: 11.5px;
+  line-height: 1.4;
+  vertical-align: middle;
+  cursor: pointer;
+  border: none;
+}
+.brx-airborne-chip:hover {
+  background: #fb7299;
+  color: #ffffff;
+}
+`;
 
 function normalizeCssColor(input: string, fallback: string): string {
   const raw = (input || "").trim();
@@ -37,7 +65,7 @@ function normalizeCssColor(input: string, fallback: string): string {
   return fallback;
 }
 
-function buildDynamicCss(s: RoamingSettings): string {
+function buildDynamicCss(s: PageSettings): string {
   const rules: string[] = [];
 
   // 1. Custom Theme Color
@@ -95,8 +123,13 @@ function buildDynamicCss(s: RoamingSettings): string {
   if (s.no_colorful_danmaku) {
     rules.push(`
       .bili-danmaku-x-dm,
-      .b-danmaku {
+      .bili-danmaku-x-dm *,
+      .b-danmaku,
+      .b-danmaku * {
         color: #ffffff !important;
+        -webkit-text-fill-color: #ffffff !important;
+        background: none !important;
+        background-image: none !important;
       }
     `);
   }
@@ -227,71 +260,94 @@ function buildDynamicCss(s: RoamingSettings): string {
       .feed-roll-tip { display: none !important; }
     `);
   }
-  if (s.block_popular_top_entrance) {
-    rules.push(`.nav-tabs, .popular-nav-tabs { display: none !important; }`);
-  }
-  if (s.block_popular_topic_list) {
-    rules.push(`.popular-topic-list { display: none !important; }`);
-  }
-  if (s.block_popular_live) {
-    rules.push(`.popular-live-card, .live-card { display: none !important; }`);
+  if (location.pathname.startsWith("/v/popular")) {
+    if (s.block_popular_top_entrance) {
+      rules.push(`.nav-tabs, .popular-nav-tabs { display: none !important; }`);
+    }
+    if (s.block_popular_topic_list) {
+      rules.push(`.popular-topic-list { display: none !important; }`);
+    }
+    if (s.block_popular_live) {
+      rules.push(`.popular-live-card, .live-card { display: none !important; }`);
+    }
   }
 
   // 6. Dynamic Page
-  if (s.customize_dynamic_all_rm_topic) {
-    rules.push(`
-      .bili-dyn-topic-list,
-      .topic-panel,
-      .bili-dyn-topic-box,
-      aside.right .topic-panel,
-      section.right .bili-dyn-topic { display: none !important; }
-    `);
-  }
-  if (s.customize_dynamic_all_rm_up || s.customize_dynamic_video_rm_up) {
-    rules.push(`
-      .bili-dyn-up-list,
-      .bili-dyn-up-list__window { display: none !important; }
-    `);
+  if (location.hostname === "t.bilibili.com") {
+    if (s.customize_dynamic_all_rm_topic) {
+      rules.push(`
+        .bili-dyn-topic-list,
+        .topic-panel,
+        .bili-dyn-topic-box,
+        aside.right .topic-panel,
+        section.right .bili-dyn-topic { display: none !important; }
+      `);
+    }
+    if (s.customize_dynamic_all_rm_up || s.customize_dynamic_video_rm_up) {
+      rules.push(`
+        .bili-dyn-up-list,
+        .bili-dyn-up-list__window { display: none !important; }
+      `);
+    }
+  } else {
+    if (s.customize_dynamic_all_rm_topic) {
+      rules.push(`
+        .bili-dyn-topic-list,
+        .bili-dyn-topic-box,
+        section.right .bili-dyn-topic { display: none !important; }
+      `);
+    }
+    if (s.customize_dynamic_all_rm_up || s.customize_dynamic_video_rm_up) {
+      rules.push(`
+        .bili-dyn-up-list,
+        .bili-dyn-up-list__window { display: none !important; }
+      `);
+    }
   }
 
   // 7. Live Room
-  if (s.remove_live_mask) {
-    rules.push(`
-      #web-player-module-area-mask-panel,
-      .web-player-module-area-mask,
-      .web-player-blur-area { display: none !important; opacity: 0 !important; pointer-events: none !important; }
-    `);
-  }
-  if (s.remove_live_watermark) {
-    rules.push(`
-      .web-player-icon-roomStatus,
-      .web-player-icon-feedback,
-      .live-player-mounter .watermark,
-      .room-watermark { display: none !important; }
-    `);
-  }
-  if (s.live_no_block) {
-    rules.push(`
-      .live-room-app .blocked-tip,
-      .room-block-mask { display: none !important; }
-    `);
-  }
-  if (s.purify_live_popups.length > 0) {
-    const lp = new Set(s.purify_live_popups);
-    if (lp.has("shoppingCard") || lp.has("shoppingSelected") || lp.has("gotoBuy")) {
-      rules.push(`.shop-popover, .shopping-card, .live-skin-highlight-button-bg.shop-btn, .ec-card-container { display: none !important; }`);
+  if (location.hostname === "live.bilibili.com") {
+    if (s.remove_live_mask) {
+      rules.push(`
+        #web-player-module-area-mask-panel,
+        .web-player-module-area-mask,
+        .web-player-blur-area { display: none !important; opacity: 0 !important; pointer-events: none !important; }
+      `);
     }
-    if (lp.has("follow")) rules.push(`.follow-guide-card, .room-follow-tip { display: none !important; }`);
-    if (lp.has("reserve")) rules.push(`.reserve-card, .live-reserve-banner { display: none !important; }`);
-    if (lp.has("gift") || lp.has("giftStar")) rules.push(`#gift-control-vm, .gift-star-panel, .combo-panel { display: none !important; }`);
-    if (lp.has("banner")) rules.push(`.activity-gather-entry, .live-top-banner, .room-banner-entry { display: none !important; }`);
-    if (lp.has("task") || lp.has("wish")) rules.push(`.battery-task-entry, .wish-bottle-entry, .popular-rank-entry { display: none !important; }`);
-    if (lp.has("playTogether")) rules.push(`.play-together-card { display: none !important; }`);
-    if (lp.has("qoe")) rules.push(`.qoe-panel, .live-qoe-dialog { display: none !important; }`);
+    if (s.remove_live_watermark) {
+      rules.push(`
+        .web-player-icon-roomStatus,
+        .web-player-icon-feedback,
+        .live-player-mounter .watermark,
+        .room-watermark { display: none !important; }
+      `);
+    }
+    if (s.live_no_block) {
+      rules.push(`
+        .live-room-app .blocked-tip,
+        .room-block-mask { display: none !important; }
+      `);
+    }
+    if (s.purify_live_popups.length > 0) {
+      const lp = new Set(s.purify_live_popups);
+      if (lp.has("shoppingCard") || lp.has("shoppingSelected") || lp.has("gotoBuy")) {
+        rules.push(`.shop-popover, .shopping-card, .live-skin-highlight-button-bg.shop-btn, .ec-card-container { display: none !important; }`);
+      }
+      if (lp.has("follow")) rules.push(`.follow-guide-card, .room-follow-tip { display: none !important; }`);
+      if (lp.has("reserve")) rules.push(`.reserve-card, .live-reserve-banner { display: none !important; }`);
+      if (lp.has("gift") || lp.has("giftStar")) rules.push(`#gift-control-vm, .gift-star-panel, .combo-panel { display: none !important; }`);
+      if (lp.has("banner")) rules.push(`.activity-gather-entry, .live-top-banner, .room-banner-entry { display: none !important; }`);
+      if (lp.has("task") || lp.has("wish")) rules.push(`.battery-task-entry, .wish-bottle-entry, .popular-rank-entry { display: none !important; }`);
+      if (lp.has("playTogether")) rules.push(`.play-together-card { display: none !important; }`);
+      if (lp.has("plusOne")) {
+        rules.push(`.danmaku-plus-one, .brush-prompt, .combo-danmaku-box, .hot-words-popover, [class*="plus-one"], [class*="plusOne"] { display: none !important; }`);
+      }
+      if (lp.has("qoe")) rules.push(`.qoe-panel, .live-qoe-dialog { display: none !important; }`);
+    }
   }
 
   // 8. Space Page (legacy + 2025/2026 Vue3 Space selectors)
-  if (s.customize_space.length > 0) {
+  if (location.hostname === "space.bilibili.com" && s.customize_space.length > 0) {
     const sp = new Set(s.customize_space);
     if (sp.has("liveEntry")) rules.push(`.section.live, .i-live, .space-live-card, .live-section { display: none !important; }`);
     if (sp.has("chargeResult")) rules.push(`.section.elec, .i-elec, .elec-section, .charge-section { display: none !important; }`);
@@ -303,6 +359,8 @@ function buildDynamicCss(s: RoamingSettings): string {
     if (sp.has("season")) rules.push(`.section.bangumi, .bangumi-section { display: none !important; }`);
     if (sp.has("coinVideo")) rules.push(`.section.coin, .coin-section { display: none !important; }`);
     if (sp.has("recommendVideo")) rules.push(`.section.like, .like-section { display: none !important; }`);
+    if (sp.has("comicList")) rules.push(`.section.comic, .comic-section { display: none !important; }`);
+    if (sp.has("ugcSeasonList")) rules.push(`.section.ugc-season, .ugc-season-section { display: none !important; }`);
     if (sp.has("spaceGame")) {
       rules.push(`.section.game, .space-game-section, .game-section, [class*="space-game"], [class*="play-game"] { display: none !important; }`);
     }
@@ -310,6 +368,19 @@ function buildDynamicCss(s: RoamingSettings): string {
     if (sp.has("favoriteBox")) rules.push(`.section.fav, .fav-section { display: none !important; }`);
     if (sp.has("contractResource") || sp.has("nftShowModule")) {
       rules.push(`.nft-icon, .nft-badge, .contract-section { display: none !important; }`);
+    }
+  }
+
+  // 8.5 Search Page
+  if (location.hostname === "search.bilibili.com") {
+    if (s.filter_search_type.includes("hot_banner")) {
+      rules.push(`.search-activity-card, .search-banner-card { display: none !important; }`);
+    }
+    if (s.filter_search_type.includes("related_search")) {
+      rules.push(`.search-related, .related-search-wrap { display: none !important; }`);
+    }
+    if (s.purify_search_types.includes("recommend")) {
+      rules.push(`.search-discover, .suggestions-recommend, [class*="search_recommend"] { display: none !important; }`);
     }
   }
 
@@ -364,16 +435,20 @@ function buildDynamicCss(s: RoamingSettings): string {
   return rules.join("\n");
 }
 
-function applyDynamicStyle(settings: RoamingSettings): void {
+function applyDynamicStyle(settings: PageSettings): void {
   const target = document.head || document.documentElement;
   if (!target) return;
+  lastCssScopeKey = `${location.hostname}${location.pathname}`;
   let el = document.getElementById(STYLE_ELEMENT_ID) as HTMLStyleElement | null;
   if (!el) {
     el = document.createElement("style");
     el.id = STYLE_ELEMENT_ID;
     target.appendChild(el);
   }
-  el.textContent = buildDynamicCss(settings);
+  const nextCss = buildDynamicCss(settings);
+  if (el.textContent !== nextCss) {
+    el.textContent = nextCss;
+  }
 }
 
 // =========================================================================
@@ -395,10 +470,29 @@ function ensureShadowStyle(root: ShadowRoot, cssText: string): void {
   }
 }
 
-function processShadowComments(s: RoamingSettings): void {
+function scheduleShadowCommentsPass(): void {
+  if (!domHydrated || shadowPassScheduled) return;
+  shadowPassScheduled = true;
+  window.setTimeout(() => {
+    shadowPassScheduled = false;
+    processShadowComments(getSettings());
+  }, 150);
+}
+
+function observeShadowRoot(sr: ShadowRoot | null | undefined): void {
+  if (!sr || observedShadowRoots.has(sr)) return;
+  observedShadowRoots.add(sr);
+  const obs = new MutationObserver(() => {
+    scheduleShadowCommentsPass();
+  });
+  obs.observe(sr, { childList: true, subtree: true });
+}
+
+function processShadowComments(s: PageSettings): void {
   const bc = document.querySelector("bili-comments");
   const root = bc?.shadowRoot;
   if (!root) return;
+  observeShadowRoot(root);
 
   // Hide comment notice/guide inside bili-comments header if enabled
   const headerCss: string[] = [];
@@ -410,34 +504,102 @@ function processShadowComments(s: RoamingSettings): void {
   const threads = root.querySelectorAll("bili-comment-thread-renderer");
   const rendererCssParts: string[] = [];
   if (s.comment_copy_enhance) {
-    rendererCssParts.push(`#content, bili-rich-text { user-select: text !important; -webkit-user-select: text !important; }`);
+    rendererCssParts.push(
+      `#content, bili-rich-text { user-select: text !important; -webkit-user-select: text !important; }`
+    );
   }
   if (s.block_follow_button.includes("comment")) {
-    rendererCssParts.push(`#follow, .follow-btn, bili-comment-user-info::part(follow) { display: none !important; }`);
+    rendererCssParts.push(
+      `#follow, .follow-btn, bili-comment-user-info::part(follow) { display: none !important; }`
+    );
   }
   if (s.text_fold_comment_max_lines > 0) {
     rendererCssParts.push(
-      `#content:not(.brx-expanded) { display: -webkit-box !important; -webkit-box-orient: vertical !important; -webkit-line-clamp: ${s.text_fold_comment_max_lines} !important; overflow: hidden !important; cursor: pointer; }`
+      `#content:not(.brx-expanded), bili-rich-text:not(.brx-expanded) { display: -webkit-box !important; -webkit-box-orient: vertical !important; -webkit-line-clamp: ${s.text_fold_comment_max_lines} !important; overflow: hidden !important; cursor: pointer; }`
     );
   }
+  if (s.time_airborne) {
+    rendererCssParts.push(SHADOW_AIRBORNE_CHIP_CSS);
+  }
   const rendererCss = rendererCssParts.join("\n");
+
+  const richTextCssParts: string[] = [];
+  if (s.comment_copy_enhance) {
+    richTextCssParts.push(
+      `#contents, #contents * { user-select: text !important; -webkit-user-select: text !important; }`
+    );
+  }
+  if (s.text_fold_comment_max_lines > 0) {
+    richTextCssParts.push(
+      `#contents:not(.brx-expanded) { display: -webkit-box !important; -webkit-box-orient: vertical !important; -webkit-line-clamp: ${s.text_fold_comment_max_lines} !important; overflow: hidden !important; cursor: pointer; }`
+    );
+  }
+  if (s.time_airborne) {
+    richTextCssParts.push(SHADOW_AIRBORNE_CHIP_CSS);
+  }
+  const richTextCss = richTextCssParts.join("\n");
 
   const decorateCommentRenderer = (renderer: Element) => {
     const rRoot = renderer.shadowRoot;
     if (!rRoot) return;
+    observeShadowRoot(rRoot);
     ensureShadowStyle(rRoot, rendererCss);
 
-    // Click-to-expand folded comment
     const contentEl = rRoot.getElementById("content");
-    if (contentEl && !contentEl.dataset.brxFoldBound && s.text_fold_comment_max_lines > 0) {
-      contentEl.dataset.brxFoldBound = "1";
-      contentEl.addEventListener("click", () => contentEl.classList.add("brx-expanded"));
+    const richTexts = Array.from(rRoot.querySelectorAll<HTMLElement>("bili-rich-text"));
+
+    const expandAll = () => {
+      contentEl?.classList.add("brx-expanded");
+      for (const rt of richTexts) {
+        rt.classList.add("brx-expanded");
+        rt.shadowRoot?.getElementById("contents")?.classList.add("brx-expanded");
+      }
+    };
+
+    // Click-to-expand folded comment on #content (bili-comment-renderer) and bili-rich-text (bili-comment-reply-renderer)
+    if (s.text_fold_comment_max_lines > 0) {
+      if (contentEl && !contentEl.dataset.brxFoldBound) {
+        contentEl.dataset.brxFoldBound = "1";
+        contentEl.addEventListener("click", expandAll);
+      }
+      for (const rt of richTexts) {
+        if (!rt.dataset.brxFoldBound) {
+          rt.dataset.brxFoldBound = "1";
+          rt.addEventListener("click", expandAll);
+        }
+      }
     }
 
-    // Hide follow button inside bili-comment-user-info shadowRoot
+    // Time airborne on direct #content text (if any)
+    if (s.time_airborne && contentEl) {
+      decorateElementTimestamps(contentEl);
+    }
+
+    // Decorate each bili-rich-text and its shadowRoot (#contents)
+    for (const rt of richTexts) {
+      const rtRoot = rt.shadowRoot;
+      if (!rtRoot) {
+        if (s.time_airborne) decorateElementTimestamps(rt);
+        continue;
+      }
+      observeShadowRoot(rtRoot);
+      ensureShadowStyle(rtRoot, richTextCss);
+
+      const contentsEl = rtRoot.getElementById("contents");
+      if (contentsEl && s.text_fold_comment_max_lines > 0 && !contentsEl.dataset.brxFoldBound) {
+        contentsEl.dataset.brxFoldBound = "1";
+        contentsEl.addEventListener("click", expandAll);
+      }
+      if (s.time_airborne) {
+        decorateElementTimestamps(contentsEl || rtRoot);
+      }
+    }
+
+    // Hide follow button & gender badge inside bili-comment-user-info shadowRoot
     const userInfo = rRoot.querySelector("bili-comment-user-info");
     const uRoot = userInfo?.shadowRoot;
     if (uRoot) {
+      observeShadowRoot(uRoot);
       if (s.block_follow_button.includes("comment")) {
         ensureShadowStyle(uRoot, `#follow, .follow-btn { display: none !important; }`);
       } else {
@@ -446,7 +608,9 @@ function processShadowComments(s: RoamingSettings): void {
 
       // Gender badge decoration inside Shadow DOM
       if (s.comment_show_gender && runtimeState.commentGenderMap.size > 0) {
-        const nameLink = uRoot.querySelector<HTMLAnchorElement>("#user-name a, a[data-user-profile-id]");
+        const nameLink = uRoot.querySelector<HTMLAnchorElement>(
+          "#user-name a, a[data-user-profile-id]"
+        );
         if (nameLink && !nameLink.dataset.brxGenderDone) {
           const mid =
             nameLink.dataset.userProfileId ||
@@ -461,7 +625,28 @@ function processShadowComments(s: RoamingSettings): void {
             badge.style.fontSize = "11px";
             badge.title = `性别：${sex}`;
             nameLink.insertAdjacentElement("afterend", badge);
+            nameLink.dataset.brxGenderDone = "1";
           }
+        }
+      }
+    } else if (s.comment_show_gender && runtimeState.commentGenderMap.size > 0) {
+      const nameLink = rRoot.querySelector<HTMLAnchorElement>(
+        "#user-name a, a[data-user-profile-id]"
+      );
+      if (nameLink && !nameLink.dataset.brxGenderDone) {
+        const mid =
+          nameLink.dataset.userProfileId ||
+          nameLink.href?.match(/space\.bilibili\.com\/(\d+)/)?.[1] ||
+          "";
+        const sex = mid ? runtimeState.commentGenderMap.get(mid) : undefined;
+        if (sex === "男" || sex === "女") {
+          const badge = document.createElement("span");
+          badge.textContent = sex === "男" ? " ♂" : " ♀";
+          badge.style.color = sex === "男" ? "#00aeec" : "#fb7299";
+          badge.style.fontWeight = "700";
+          badge.style.fontSize = "11px";
+          badge.title = `性别：${sex}`;
+          nameLink.insertAdjacentElement("afterend", badge);
           nameLink.dataset.brxGenderDone = "1";
         }
       }
@@ -470,7 +655,9 @@ function processShadowComments(s: RoamingSettings): void {
     // Save comment image inside Shadow DOM (Shift + click)
     if (s.save_comment_image) {
       const picHost = rRoot.querySelector("bili-comment-pictures-renderer");
-      const imgs = picHost?.shadowRoot?.querySelectorAll<HTMLImageElement>("img") ?? [];
+      const picRoot = picHost?.shadowRoot;
+      if (picRoot) observeShadowRoot(picRoot);
+      const imgs = picRoot?.querySelectorAll<HTMLImageElement>("img") ?? [];
       for (const img of imgs) {
         if (img.dataset.brxSaveBound) continue;
         img.dataset.brxSaveBound = "1";
@@ -494,11 +681,16 @@ function processShadowComments(s: RoamingSettings): void {
   for (const th of threads) {
     const tRoot = th.shadowRoot;
     if (!tRoot) continue;
+    observeShadowRoot(tRoot);
     const mainComment = tRoot.querySelector("bili-comment-renderer");
     if (mainComment) decorateCommentRenderer(mainComment);
     const repliesBox = tRoot.querySelector("bili-comment-replies-renderer");
-    const subReplies = repliesBox?.shadowRoot?.querySelectorAll("bili-comment-reply-renderer") ?? [];
-    for (const sr of subReplies) decorateCommentRenderer(sr);
+    const repRoot = repliesBox?.shadowRoot;
+    if (repRoot) {
+      observeShadowRoot(repRoot);
+      const subReplies = repRoot.querySelectorAll("bili-comment-reply-renderer");
+      for (const sr of subReplies) decorateCommentRenderer(sr);
+    }
   }
 }
 
@@ -528,18 +720,25 @@ const SPACE_SECTION_HEADING_MAP: Record<string, string[]> = {
   spaceGame: ["玩的游戏"],
   cheeseVideo: ["课堂", "课程"],
   favoriteBox: ["收藏夹"],
+  comicList: ["漫画", "TA的漫画"],
+  ugcSeasonList: ["合集", "合集和列表", "视频合集"],
 };
 
-function applySpaceCustomization(s: RoamingSettings): void {
+function applySpaceCustomization(s: PageSettings): void {
   if (location.hostname !== "space.bilibili.com") return;
 
   // fix_space: remove overlay restriction banners if any
-  if (s.fix_space) {
-    const emptyRestrict = document.querySelector<HTMLElement>(".space-error-mask, .privacy-empty-mask");
-    if (emptyRestrict) emptyRestrict.style.display = "none";
+  const emptyRestrict = document.querySelector<HTMLElement>(".space-error-mask, .privacy-empty-mask");
+  if (emptyRestrict) {
+    if (s.fix_space) {
+      emptyRestrict.dataset.brxHidden = "1";
+      emptyRestrict.style.display = "none";
+    } else if (emptyRestrict.dataset.brxHidden === "1") {
+      emptyRestrict.style.display = "";
+      delete emptyRestrict.dataset.brxHidden;
+    }
   }
 
-  if (!s.customize_space.length) return;
   const blocked = new Set(s.customize_space);
 
   // Filter Vue3 Space navigation tabs (.nav-tab__item)
@@ -556,7 +755,13 @@ function applySpaceCustomization(s: RoamingSettings): void {
         break;
       }
     }
-    tab.style.display = shouldHide ? "none" : "";
+    if (shouldHide) {
+      tab.dataset.brxHidden = "1";
+      tab.style.display = "none";
+    } else if (tab.dataset.brxHidden === "1") {
+      tab.style.display = "";
+      delete tab.dataset.brxHidden;
+    }
   }
 
   // Filter Vue3 Space home sections (.home-section / .section-wrap) by heading text
@@ -573,12 +778,16 @@ function applySpaceCustomization(s: RoamingSettings): void {
       }
     }
     if (shouldHide) {
+      sec.dataset.brxHidden = "1";
       sec.style.display = "none";
+    } else if (sec.dataset.brxHidden === "1") {
+      sec.style.display = "";
+      delete sec.dataset.brxHidden;
     }
   }
 }
 
-function applyExactNumbers(s: RoamingSettings): void {
+function applyExactNumbers(s: PageSettings): void {
   if (!s.number_format) return;
   const counters = document.querySelectorAll<HTMLElement>(
     ".view-text[title], .dm-text[title], .video-like-info[title], .video-coin-info[title], .video-fav-info[title], .n-data-v[title]"
@@ -594,8 +803,13 @@ function applyExactNumbers(s: RoamingSettings): void {
   }
 }
 
-function runDomPass(settings: RoamingSettings): void {
+function runDomPass(settings: PageSettings): void {
   if (!domHydrated) return;
+
+  const curScopeKey = `${location.hostname}${location.pathname}`;
+  if (curScopeKey !== lastCssScopeKey) {
+    applyDynamicStyle(settings);
+  }
 
   // 1. Dynamic page: prefer "视频投稿" tab once (real 2026 label is "视频投稿")
   if (
@@ -668,6 +882,9 @@ export function initDomPurifier(): void {
   // Safe CSS injection (only when head/documentElement exists)
   applyDynamicStyle(getSettings());
   onSettingsChange(applyAll);
+  onCommentsUpdated(() => {
+    scheduleShadowCommentsPass();
+  });
 
   // Click-to-expand folded legacy comments / dynamics
   document.addEventListener(

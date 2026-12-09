@@ -43,13 +43,87 @@ export class AiHttpStatusError extends Error {
   }
 }
 
+export type ResolvedRfMode = "json_schema" | "json_object" | "auto" | "none";
+
+export interface JsonSchemaSpec {
+  name: string;
+  schema: Record<string, unknown>;
+}
+
+export const SPONSOR_SEGMENTS_SCHEMA: JsonSchemaSpec = {
+  name: "sponsor_segments",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      segments: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            category: {
+              type: "string",
+              enum: ["sponsor", "selfpromo", "interaction", "intro", "outro", "filler"],
+            },
+            start: { type: "number" },
+            end: { type: "number" },
+            confidence: { type: "number" },
+            reason: { type: "string" },
+          },
+          required: ["category", "start", "end", "confidence", "reason"],
+        },
+      },
+    },
+    required: ["segments"],
+  },
+};
+
+const SUBTITLE_TRANSLATION_SCHEMA: JsonSchemaSpec = {
+  name: "subtitle_translations",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      translations: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            id: { type: "integer" },
+            text: { type: "string" },
+          },
+          required: ["id", "text"],
+        },
+      },
+    },
+    required: ["translations"],
+  },
+};
+
+const VIDEO_FILTER_SCHEMA: JsonSchemaSpec = {
+  name: "video_filter",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      block_ids: {
+        type: "array",
+        items: { type: "string" },
+      },
+    },
+    required: ["block_ids"],
+  },
+};
+
 export interface ResolvedAiConfig {
   providerId: string;
   providerName: string;
   endpoint: string;
   apiKey: string;
   model: string;
-  rfMode: "json_object" | "none";
+  rfMode: ResolvedRfMode;
 }
 
 export function normalizeEndpoint(raw: string | undefined | null): string {
@@ -64,8 +138,11 @@ export function normalizeEndpoint(raw: string | undefined | null): string {
   return `${u}/v1/chat/completions`;
 }
 
-export function resolveFormatMode(mode: AiResponseFormatMode | undefined): "json_object" | "none" {
-  return mode === "off" ? "none" : "json_object";
+export function resolveFormatMode(mode: AiResponseFormatMode | undefined): ResolvedRfMode {
+  if (mode === "off") return "none";
+  if (mode === "json_schema") return "json_schema";
+  if (mode === "json_object") return "json_object";
+  return "auto";
 }
 
 export function resolveActiveAiConfig(configs: AiProviderConfigs | undefined): ResolvedAiConfig | null {
@@ -83,8 +160,30 @@ export function resolveActiveAiConfig(configs: AiProviderConfigs | undefined): R
   };
 }
 
+function isLocalPrivateHttpEndpoint(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "http:") return false;
+    const h = u.hostname.toLowerCase();
+    return (
+      h === "127.0.0.1" ||
+      h === "localhost" ||
+      h.startsWith("192.168.") ||
+      h.startsWith("10.") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function isAiConfigReady(cfg: ResolvedAiConfig | null): cfg is ResolvedAiConfig {
-  return Boolean(cfg && cfg.endpoint && cfg.apiKey && cfg.model);
+  return Boolean(
+    cfg &&
+      cfg.endpoint &&
+      cfg.model &&
+      (cfg.apiKey || isLocalPrivateHttpEndpoint(cfg.endpoint))
+  );
 }
 
 export function extractJsonPayload(content: string | null | undefined): string {
@@ -116,7 +215,8 @@ export async function callChatCompletions(params: {
   model: string;
   systemPrompt: string;
   userContent: string;
-  rfMode: "json_object" | "none";
+  rfMode: ResolvedRfMode;
+  jsonSchema?: JsonSchemaSpec;
   temperature: number;
   timeoutMs: number;
   fetchFn?: typeof fetch;
@@ -130,8 +230,29 @@ export async function callChatCompletions(params: {
       { role: "user", content: params.userContent },
     ],
   };
-  if (params.rfMode === "json_object") {
+  if (params.rfMode === "json_schema" && params.jsonSchema) {
+    body.response_format = {
+      type: "json_schema",
+      json_schema: {
+        name: params.jsonSchema.name,
+        strict: true,
+        schema: params.jsonSchema.schema,
+      },
+    };
+  } else if (
+    params.rfMode === "json_object" ||
+    params.rfMode === "auto" ||
+    params.rfMode === "json_schema"
+  ) {
     body.response_format = { type: "json_object" };
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    Accept: "application/json",
+  };
+  if (params.apiKey.trim()) {
+    headers.Authorization = `Bearer ${params.apiKey.trim()}`;
   }
 
   const ctrl = new AbortController();
@@ -139,11 +260,7 @@ export async function callChatCompletions(params: {
   try {
     const resp = await fetchFn(params.endpoint, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${params.apiKey}`,
-        "Content-Type": "application/json; charset=utf-8",
-        Accept: "application/json",
-      },
+      headers,
       body: JSON.stringify(body),
       signal: ctrl.signal,
     });
@@ -168,23 +285,35 @@ export async function callChatWithFallback(params: {
   model: string;
   systemPrompt: string;
   userContent: string;
-  rfMode: "json_object" | "none";
+  rfMode: ResolvedRfMode;
+  jsonSchema?: JsonSchemaSpec;
   temperature: number;
   timeoutMs: number;
   fetchFn?: typeof fetch;
 }): Promise<string> {
-  try {
-    return await callChatCompletions(params);
-  } catch (err) {
-    if (
-      err instanceof AiHttpStatusError &&
-      (err.status === 400 || err.status === 422) &&
-      params.rfMode !== "none"
-    ) {
-      return await callChatCompletions({ ...params, rfMode: "none" });
+  const chain: ResolvedRfMode[] =
+    params.rfMode === "json_schema"
+      ? params.jsonSchema
+        ? ["json_schema", "json_object", "none"]
+        : ["json_object", "none"]
+      : params.rfMode === "none"
+        ? ["none"]
+        : [params.rfMode, "none"];
+
+  let lastErr: unknown;
+  for (let i = 0; i < chain.length; i++) {
+    try {
+      return await callChatCompletions({ ...params, rfMode: chain[i] });
+    } catch (err) {
+      lastErr = err;
+      const isFormatFallbackError =
+        err instanceof AiHttpStatusError && (err.status === 400 || err.status === 422);
+      if (!isFormatFallbackError || i === chain.length - 1) {
+        throw err;
+      }
     }
-    throw err;
   }
+  throw lastErr;
 }
 
 export function parseTranslations(content: string | null | undefined, fallback: string[]): string[] | null {
@@ -269,6 +398,7 @@ async function translateSingleBatch(
     systemPrompt: SUBTITLE_SYSTEM_PROMPT,
     userContent,
     rfMode: cfg.rfMode,
+    jsonSchema: SUBTITLE_TRANSLATION_SCHEMA,
     temperature: 0.2,
     timeoutMs: 90_000,
     fetchFn,
@@ -392,6 +522,7 @@ export async function filterVideosWithAi(params: {
       systemPrompt,
       userContent,
       rfMode: params.config.rfMode,
+      jsonSchema: VIDEO_FILTER_SCHEMA,
       temperature: 0.1,
       timeoutMs: 25_000,
       fetchFn: params.fetchFn,

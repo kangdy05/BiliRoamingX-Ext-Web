@@ -8,7 +8,9 @@
  * - Search (15 types + content/UP/UID keywords & regex)
  */
 
-import type { RoamingSettings } from "../shared/settings.js";
+import type { PublicPageSettings, RoamingSettings } from "../shared/settings.js";
+
+export type FilterSettings = RoamingSettings | PublicPageSettings;
 
 function matchesKeywords(text: string | undefined | null, patterns: string[], regexMode: boolean): boolean {
   if (!text || !patterns.length) return false;
@@ -47,7 +49,7 @@ export interface HomeCardLike {
   is_upower_exclusive?: boolean;
 }
 
-export function shouldFilterHomeCard(item: HomeCardLike, settings: RoamingSettings): boolean {
+export function shouldFilterHomeCard(item: HomeCardLike, settings: FilterSettings): boolean {
   const blockedTypes = new Set(settings.customize_home_recommend);
   const goto = (item.goto ?? "").toLowerCase();
   const cardType = (item.card_type ?? "").toLowerCase();
@@ -131,6 +133,9 @@ export interface DynamicItemLike {
         courses?: { title?: string };
         blocked?: unknown;
         none?: { tips?: string };
+        topic_set?: unknown;
+        upower_common?: unknown;
+        story?: unknown;
       };
       additional?: {
         type?: string;
@@ -166,9 +171,16 @@ const WEB_DYN_TYPE_TO_CODE: Record<string, string> = {
   DYNAMIC_TYPE_BANNER: "19",
   DYNAMIC_TYPE_UGC_SEASON: "20",
   DYNAMIC_TYPE_SUBSCRIPTION_NEW: "21",
+  DYNAMIC_TYPE_STORY: "22",
+  DYNAMIC_TYPE_TOPIC_RCMD: "23",
+  DYNAMIC_TYPE_UPOWER_ARCHIVE: "24",
+  DYNAMIC_TYPE_COUR_UP: "24",
+  DYNAMIC_TYPE_TOPIC_SET: "25",
+  DYNAMIC_TYPE_NOTICE: "26",
+  DYNAMIC_TYPE_NONE: "26",
 };
 
-export function shouldFilterDynamicItem(item: DynamicItemLike, settings: RoamingSettings, isVideoTab = false): boolean {
+export function shouldFilterDynamicItem(item: DynamicItemLike, settings: FilterSettings, isVideoTab = false): boolean {
   if (isVideoTab && !settings.filter_apply_to_video) return false;
 
   const dyn = item.modules?.module_dynamic;
@@ -176,8 +188,43 @@ export function shouldFilterDynamicItem(item: DynamicItemLike, settings: Roaming
   const major = dyn?.major;
   const additional = dyn?.additional;
 
+  const blockedDynTypes = new Set(settings.customize_dynamic_type);
   const mappedCode = item.type ? WEB_DYN_TYPE_TO_CODE[item.type] : undefined;
-  if (mappedCode && settings.customize_dynamic_type.includes(mappedCode)) return true;
+  if (mappedCode && blockedDynTypes.has(mappedCode)) return true;
+
+  // Structural fallbacks for dynamic types 22..26
+  if (
+    blockedDynTypes.has("22") &&
+    (major?.type === "MAJOR_TYPE_STORY" ||
+      Boolean(major?.story) ||
+      major?.archive?.badge?.text?.includes("动态视频"))
+  ) {
+    return true;
+  }
+  if (blockedDynTypes.has("23") && major?.type === "MAJOR_TYPE_TOPIC") {
+    return true;
+  }
+  if (
+    blockedDynTypes.has("24") &&
+    (major?.type === "MAJOR_TYPE_UPOWER_COMMON" ||
+      Boolean(major?.upower_common) ||
+      additional?.type === "ADDITIONAL_TYPE_UPOWER_LOTTERY" ||
+      Boolean(additional?.upower_lottery))
+  ) {
+    return true;
+  }
+  if (
+    blockedDynTypes.has("25") &&
+    (major?.type === "MAJOR_TYPE_TOPIC_SET" || Boolean(major?.topic_set))
+  ) {
+    return true;
+  }
+  if (
+    blockedDynTypes.has("26") &&
+    (major?.type === "MAJOR_TYPE_NONE" || Boolean(major?.none))
+  ) {
+    return true;
+  }
 
   if (settings.customize_dynamic_rm_blocked) {
     if (major?.type === "MAJOR_TYPE_BLOCKED" || Boolean(major?.blocked) || major?.archive?.badge?.text?.includes("充电专属")) {
@@ -248,7 +295,7 @@ export interface CommentReplyLike {
 
 const ONLY_AT_REGEX = /^(?:@[^\s@]+\s*)+$/;
 
-export function shouldFilterComment(reply: CommentReplyLike, settings: RoamingSettings): boolean {
+export function shouldFilterComment(reply: CommentReplyLike, settings: FilterSettings): boolean {
   const msg = (reply.content?.message ?? "").trim();
   const mid = reply.member?.mid !== undefined ? String(reply.member.mid) : "";
   const uname = reply.member?.uname ?? "";
@@ -299,14 +346,20 @@ export interface SearchItemLike {
   is_ad?: boolean;
 }
 
-export function shouldFilterSearchItem(item: SearchItemLike, settings: RoamingSettings): boolean {
+export function shouldFilterSearchItem(item: SearchItemLike, settings: FilterSettings): boolean {
   const blockedTypes = new Set(settings.filter_search_type);
-  const t = (item.type ?? item.result_type ?? "").toLowerCase();
+  const t = (item.type || item.result_type || "").toLowerCase();
   if (blockedTypes.has(t)) return true;
   if (blockedTypes.has("ad") && item.is_ad) return true;
   if (blockedTypes.has("bangumi") && (t === "media_bangumi" || t === "media_ft")) return true;
   if (blockedTypes.has("user") && t === "bili_user") return true;
   if (blockedTypes.has("live") && (t === "live_room" || t === "live_user")) return true;
+  if (blockedTypes.has("hot_banner") && (t === "hot_banner" || t === "activity" || t === "star")) return true;
+  if (blockedTypes.has("related_search") && (t === "related_search" || t === "recommend_word")) return true;
+  if (blockedTypes.has("subject") && (t === "topic" || t === "subject")) return true;
+  if (blockedTypes.has("collection") && (t === "ugc_season" || t === "collection" || t === "media_list")) return true;
+  if (blockedTypes.has("twitter") && (t === "dynamic" || t === "twitter")) return true;
+  if (blockedTypes.has("ketang") && (t === "cheese" || t === "ketang" || t === "course")) return true;
 
   const cleanTitle = (item.title ?? "").replace(/<[^>]+>/g, "");
   if (matchesKeywords(cleanTitle, settings.filter_search_content, settings.filter_search_content_regex)) {
@@ -327,7 +380,7 @@ export interface RelatedVideoLike extends HomeCardLike {
   bvid?: string;
 }
 
-export function shouldFilterRelatedVideo(item: RelatedVideoLike, settings: RoamingSettings): boolean {
+export function shouldFilterRelatedVideo(item: RelatedVideoLike, settings: FilterSettings): boolean {
   if (settings.remove_video_relate_nothing) return true;
   if (settings.remove_video_relate_charge && (item.is_upower_exclusive || item.rights?.arc_pay === 1)) {
     return true;

@@ -518,6 +518,7 @@ function renderPlayerSection(): HTMLElement {
     makeSwitchRow("remember_lossless_setting", "记忆无损音频开关"),
     makeTextRow("default_playback_speed", "默认播放倍速（0 表示不干预）", "如 1.25 或 1.5", "0", "number", { step: "0.25" }),
     makeSwitchRow("remember_playback_speed", "记忆上次播放倍速"),
+    makeTextRow("selected_playback_speed", "当前记忆的播放倍速", "开启「记忆上次播放倍速」后自动同步播放器倍速，也可在此预设", "1", "number", { step: "0.25" }),
     makeTextRow("long_press_playback_speed", "长按右方向键倍速（0 表示默认）", "长按 → 键临时切换的倍速，如 3（不冲突空格键暂停）", "0", "number", { step: "0.25" }),
     makeTextRow("playback_speed_override", "自定义倍速菜单列表", "空格分隔，如：3 2.5 2 1.5 1.25 1 0.75 0.5", "3 2.5 2 1.5 1.25 1 0.75 0.5"),
     makeSwitchRow("disable_player_long_press", "禁用播放器长按右方向键倍速"),
@@ -638,11 +639,16 @@ function renderVideoSection(): HTMLElement {
       "跳过确认弹窗直接执行默认模式",
       "关闭时点击按钮弹出确认框，可任选协议唤起 / 复制命令 / 复制链接 / 推送 Aria2。"
     ),
-    makeSelectRow("external_downloader_mode", "直接调用默认模式", [
-      { value: "copy_cmd", label: "复制命令行（BBDown / yt-dlp）" },
-      { value: "uri", label: "自定义协议唤起（motrix:// / bbdown://）" },
-      { value: "aria2", label: "推送至 Aria2 / Motrix JSON-RPC" },
-    ]),
+    makeSelectRow(
+      "external_downloader_mode",
+      "直接调用默认模式",
+      [
+        { value: "copy_cmd", label: "复制命令行（BBDown / yt-dlp）" },
+        { value: "uri", label: "自定义协议唤起（motrix:// / bbdown://）" },
+        { value: "aria2", label: "推送至 Aria2 / Motrix JSON-RPC（DASH 双流）" },
+      ],
+      "Aria2 模式会将 DASH 视频轨 + 音频轨双流同时推送至 Aria2 / Motrix。"
+    ),
     makeTextRow(
       "external_downloader_uri_template",
       "自定义 URI 协议模板",
@@ -658,7 +664,7 @@ function renderVideoSection(): HTMLElement {
     makeTextRow(
       "external_downloader_aria2_rpc",
       "Aria2 / Motrix JSON-RPC 地址",
-      "Motrix 默认端口 16800（http://127.0.0.1:16800/jsonrpc），Aria2 默认 6800。",
+      "Motrix 默认端口 16800（http://127.0.0.1:16800/jsonrpc），Aria2 默认 6800；将 DASH 视频轨 + 音频轨双流同时推送至 Aria2 / Motrix。",
       "http://127.0.0.1:6800/jsonrpc"
     ),
     makeTextRow(
@@ -834,6 +840,7 @@ function renderSponsorBlockSection(): HTMLElement {
       el("div", "setting-summary", "默认官方主服 bsb.prts.cc，国内可切换杭州或 EdgeOne 镜像。")
     );
     const sel = el("select", "w-md");
+    sel.id = "sel-sb-preset";
     const isPreset = BSB_SERVER_MIRRORS.some((m) => m.value === settings.sb_server);
     for (const opt of mirrorOptions) {
       const o = el("option", undefined, opt.label);
@@ -854,14 +861,30 @@ function renderSponsorBlockSection(): HTMLElement {
     card.appendChild(presetRow);
   }
 
+  const syncSbPresetSelect = (val: string) => {
+    const sel =
+      (card.querySelector("#sel-sb-preset") as HTMLSelectElement | null) ??
+      (document.getElementById("sel-sb-preset") as HTMLSelectElement | null);
+    if (!sel) return;
+    sel.value = BSB_SERVER_MIRRORS.some((m) => m.value === val) ? val : "__custom__";
+  };
+
   appendNonNull(card, [
     makeTextRow("sb_server", "主服务器完整地址", "可手动填写镜像域名", "https://bsb.prts.cc", "text", {
       inputId: "inp-sb-server",
+      onAfterSave: syncSbPresetSelect,
     }),
     makeTextRow("sb_backup_server", "备用服务器地址", "主服超时或 5xx 时自动降级至备服", "https://bsb.mugendaimewtype.com", "text", {
       inputId: "inp-sb-backup",
     }),
   ]);
+
+  const sbServerInp =
+    (card.querySelector("#inp-sb-server") as HTMLInputElement | null) ??
+    (document.getElementById("inp-sb-server") as HTMLInputElement | null);
+  sbServerInp?.addEventListener("input", () => {
+    syncSbPresetSelect(sbServerInp.value.trim());
+  });
 
   // Live server health check row (reads live DOM values directly!)
   if (!isSearching() || matchesSearch("服务器健康检测", "uptime")) {
@@ -920,7 +943,7 @@ function renderSponsorBlockSection(): HTMLElement {
     makeTextRow(
       "ext_ai_sb_categories",
       "AI 识别分类（逗号分隔）",
-      "可选：sponsor, selfpromo, interaction, intro, outro",
+      "可选：sponsor, selfpromo, interaction, intro, outro, filler",
       "sponsor,selfpromo,interaction"
     ),
     makeSwitchRow("ext_ai_sb_toast", "AI 识别命中时弹出 Toast 提醒"),
@@ -966,7 +989,7 @@ function renderSponsorBlockSection(): HTMLElement {
 
     btnClearCache.addEventListener("click", async () => {
       await sendBg({ type: "AI_SB_CLEAR_CACHE" });
-      toast("已清空 AI 空降本地内存缓存");
+      toast("已清空 AI 空降本地 6 小时持久化缓存");
     });
     card.appendChild(aiTestBox);
   }
@@ -1480,7 +1503,7 @@ function renderToolsSection(): HTMLElement {
     el(
       "div",
       "setting-summary",
-      "BiliRoamingX-Ext Web v1.28.7.2 — 忠实移植自修改版哔哩漫游X（kangdy05/BiliRoamingX-Ext，基于上游 BiliRoamingX/BiliRoamingX v1.28.7）。本项目遵循 GNU General Public License v3.0 (GPL-3.0) 开源协议。"
+      "BiliRoamingX-Ext Web v1.28.7.3 — 忠实移植自修改版哔哩漫游X（kangdy05/BiliRoamingX-Ext，基于上游 BiliRoamingX/BiliRoamingX v1.28.7）。本项目遵循 GNU General Public License v3.0 (GPL-3.0) 开源协议。"
     )
   );
 

@@ -8,7 +8,7 @@
  * 4. initPlayerHook() & initSponsorBlockUi() attach video, toolbar, subtitle & SponsorBlock UI
  */
 
-import { getSettings, initBridgeClient } from "./bridge-client.js";
+import { initBridgeClient } from "./bridge-client.js";
 import { initDomPurifier } from "./dom-purifier.js";
 import { getAccelerator, initNetHook } from "./net-hook.js";
 import { initPlayerHook } from "./player-hook.js";
@@ -21,14 +21,16 @@ initDomPurifier();
 initPlayerHook();
 initSponsorBlockUi();
 
-// Read-only diagnostic handle for debugging & verification
-(window as unknown as Record<string, unknown>).__BILIROAMINGX_EXT__ = {
-  version: "1.28.7.2",
-  getSettings,
-  getStreamStats: () => getAccelerator()?.stats ?? null,
-  getSubtitleTracks: () => runtimeState.latestSubtitleTracks,
-  getActiveSponsorSegments: () => ({
+// Safe read-only diagnostics handle (never exposes settings or credentials)
+(window as unknown as Record<string, unknown>).__BILIROAMINGX_EXT__ = Object.freeze({
+  version: "1.28.7.3",
+  getStreamStats: () => {
+    const stats = getAccelerator()?.stats;
+    return stats ? { ...stats, activeHosts: [...stats.activeHosts] } : null;
+  },
+  getSubtitleTrackCount: () => runtimeState.latestSubtitleTracks.length,
+  getActiveSponsorSummary: () => ({
     source: runtimeState.activeSponsorSource,
-    segments: runtimeState.activeSponsorSegments,
+    count: runtimeState.activeSponsorSegments.length,
   }),
-};
+});

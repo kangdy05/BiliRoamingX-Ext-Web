@@ -8,7 +8,7 @@
  */
 
 import type { SponsorSegment, SubtitleTrackRef } from "../shared/messages.js";
-import type { RoamingSettings } from "../shared/settings.js";
+import type { PublicPageSettings, RoamingSettings } from "../shared/settings.js";
 import { resolveActiveAiConfig } from "./ai-client.js";
 import { detectSponsorSegmentsWithAi, LOCAL_UUID_PREFIX } from "./ai-sponsorblock.js";
 
@@ -85,13 +85,21 @@ async function querySingleServer(
     }>;
     if (!Array.isArray(data)) return [];
 
-    const matched = data.find(
-      (entry) =>
-        entry.videoID === bvid &&
-        (!cid || !entry.cid || Number(entry.cid) === cid)
-    );
-    if (!matched || !Array.isArray(matched.segments)) return [];
-    return matched.segments.map((seg) => ({ ...seg, source: "remote" as const }));
+    const rawSegments = data
+      .filter(
+        (entry) =>
+          entry.videoID === bvid &&
+          (!cid || !entry.cid || Number(entry.cid) === cid)
+      )
+      .flatMap((entry) => (Array.isArray(entry.segments) ? entry.segments : []));
+    const seenUuids = new Set<string>();
+    const out: SponsorSegment[] = [];
+    for (const seg of rawSegments) {
+      if (!seg || (seg.UUID && seenUuids.has(seg.UUID))) continue;
+      if (seg.UUID) seenUuids.add(seg.UUID);
+      out.push({ ...seg, source: "remote" as const });
+    }
+    return out;
   } catch {
     return null;
   } finally {
@@ -99,14 +107,16 @@ async function querySingleServer(
   }
 }
 
-export function getActiveRemoteCategories(settings: RoamingSettings): string[] {
+export function getActiveRemoteCategories(
+  settings: RoamingSettings | PublicPageSettings
+): string[] {
   return Object.entries(settings.sb_category_actions)
     .filter(([, action]) => action !== "ignore")
     .map(([key]) => key);
 }
 
 export async function fetchSponsorSegments(params: {
-  settings: RoamingSettings;
+  settings: RoamingSettings | PublicPageSettings;
   bvid: string;
   aid: number;
   cid: number;
@@ -127,6 +137,9 @@ export async function fetchSponsorSegments(params: {
   if (!activeCategories.length) return { segments: [], source: "none" };
 
   const runAi = async (): Promise<SponsorSegment[]> => {
+    if (!("ai_provider_configs" in settings) || !settings.ai_provider_configs) {
+      return [];
+    }
     const aiCfg = resolveActiveAiConfig(settings.ai_provider_configs);
     const segs = await detectSponsorSegmentsWithAi({
       config: aiCfg,
@@ -184,7 +197,7 @@ export async function fetchSponsorSegments(params: {
 }
 
 export async function voteSponsorSegment(params: {
-  settings: RoamingSettings;
+  settings: RoamingSettings | PublicPageSettings;
   uuid: string;
   vote: 0 | 1 | 20;
   category?: string;
@@ -199,20 +212,34 @@ export async function voteSponsorSegment(params: {
     };
   }
   const fetchFn = params.fetchFn ?? fetch;
-  const base = trimTrailingSlash(params.settings.sb_server);
+  const servers = [params.settings.sb_server, params.settings.sb_backup_server]
+    .map((s) => trimTrailingSlash(s ?? ""))
+    .filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx);
+  if (!servers.length) {
+    return { ok: false, message: "未配置有效的空降助手服务器地址" };
+  }
+
   const qs = new URLSearchParams({
     UUID: params.uuid,
     userID: params.userId,
     type: String(params.vote),
   });
   if (params.category) qs.set("category", params.category);
-  try {
-    const resp = await fetchFn(`${base}/api/voteOnSponsorTime?${qs.toString()}`, {
-      method: "POST",
-    });
-    if (resp.ok) return { ok: true, message: "投票已提交" };
-    return { ok: false, message: `投票失败 (HTTP ${resp.status})` };
-  } catch (err) {
-    return { ok: false, message: `投票异常: ${err instanceof Error ? err.message : String(err)}` };
+
+  let lastMsg = "投票失败";
+  for (const base of servers) {
+    try {
+      const resp = await fetchFn(`${base}/api/voteOnSponsorTime?${qs.toString()}`, {
+        method: "POST",
+      });
+      if (resp.ok) return { ok: true, message: "投票已提交" };
+      lastMsg = `投票失败 (HTTP ${resp.status})`;
+      if (resp.status >= 400 && resp.status < 500) {
+        return { ok: false, message: lastMsg };
+      }
+    } catch (err) {
+      lastMsg = `投票异常: ${err instanceof Error ? err.message : String(err)}`;
+    }
   }
+  return { ok: false, message: lastMsg };
 }

@@ -119,7 +119,7 @@ export async function checkAndAutoCharge5BCoin(params: {
   }
 
   const doneKey = `ext_auto_charge_done_${cycleKey}`;
-  if (!manual && (await storage.isCycleDone(doneKey))) {
+  if (await storage.isCycleDone(doneKey)) {
     return { ok: true, charged: false, message: "本周期已自动充电，跳过重复执行" };
   }
 
@@ -181,7 +181,7 @@ export async function checkAndAutoCharge5BCoin(params: {
     return { ok: true, charged: false, message: msg };
   }
 
-  const alreadyDone = !manual && (await storage.isCycleDone(doneKey));
+  const alreadyDone = await storage.isCycleDone(doneKey);
   if (!shouldExecuteCharge(manual || enabled, targetUid, vipStatus, couponBalance, alreadyDone)) {
     return { ok: true, charged: false, message: "本周期已自动充电，跳过重复执行" };
   }

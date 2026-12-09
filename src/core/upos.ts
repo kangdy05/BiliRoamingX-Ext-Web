@@ -53,11 +53,21 @@ export function replaceUrlHost(rawUrl: string, targetHost: string): string {
     const xySource = u.searchParams.get("xy_usource");
     const chosen =
       targetHost && targetHost !== "$1"
-        ? targetHost
+        ? targetHost.trim()
         : xySource && isOfficialUposHost(xySource)
-          ? xySource
+          ? xySource.trim()
           : u.hostname;
-    u.hostname = chosen;
+
+    const hostPortMatch = chosen.match(/^(\[[^\]]+\]|[^:]+):(\d+)$/);
+    const chosenHost = hostPortMatch ? hostPortMatch[1] : chosen;
+    const chosenPort = hostPortMatch ? hostPortMatch[2] : "";
+
+    if (chosenHost !== u.hostname || isPcdnUrl(rawUrl)) {
+      u.hostname = chosenHost;
+      u.port = chosenPort;
+    } else if (chosenPort) {
+      u.port = chosenPort;
+    }
     if (u.protocol === "http:") u.protocol = "https:";
     return ensureMinimumBandwidthParam(u.toString());
   } catch {
@@ -95,15 +105,14 @@ export function optimizeStreamUrls(params: {
   const preferredClean = nonPcdn.filter((u) => !isBCacheUrl(u));
   let primaryTemplate = preferredClean[0] ?? nonPcdn[0] ?? rawAll[0];
 
-  // If every URL was PCDN, rewrite host to preferred UPOS or default ali/hw UPOS
-  if (params.stripPcdn && isPcdnUrl(primaryTemplate)) {
-    const fallbackHost =
-      params.preferredUpos && params.preferredUpos !== "$1"
-        ? params.preferredUpos
-        : DEFAULT_UPOS_MIRROR_POOL[0];
-    primaryTemplate = replaceUrlHost(primaryTemplate, fallbackHost);
-  } else if (params.preferredUpos && params.preferredUpos !== "$1") {
+  // If user specified an explicit UPOS host, always prefer it; otherwise recover/replace PCDN
+  if (params.preferredUpos && params.preferredUpos !== "$1") {
     primaryTemplate = replaceUrlHost(primaryTemplate, params.preferredUpos);
+  } else if (params.stripPcdn && isPcdnUrl(primaryTemplate)) {
+    const recovered = replaceUrlHost(primaryTemplate, "$1");
+    primaryTemplate = isPcdnUrl(recovered)
+      ? replaceUrlHost(primaryTemplate, DEFAULT_UPOS_MIRROR_POOL[0])
+      : recovered;
   } else {
     primaryTemplate = ensureMinimumBandwidthParam(primaryTemplate);
   }
@@ -129,12 +138,17 @@ export function optimizeStreamUrls(params: {
     pushUnique(ensureMinimumBandwidthParam(u));
   }
 
-  // Add interchangeable official UPOS mirror domains for Scheme 1 multi-TCP round-robin
+  // Add interchangeable domestic official UPOS mirror domains for Scheme 1 multi-TCP round-robin
   if (params.enableMultiUpos) {
     try {
       const parsed = new URL(primaryTemplate);
-      // Only synthesize cross-mirror variants for standard upos-sz-mirror* paths
-      if (parsed.hostname.includes("upos-sz-mirror") || parsed.hostname.includes("upos-")) {
+      // Only synthesize domestic cross-mirror variants for domestic upos-sz-mirror* hosts
+      if (
+        (parsed.hostname.endsWith(".bilivideo.com") ||
+          parsed.hostname.endsWith(".bilivideo.cn")) &&
+        !parsed.hostname.endsWith("ov.bilivideo.com") &&
+        parsed.hostname.includes("upos-sz-mirror")
+      ) {
         for (const host of DEFAULT_UPOS_MIRROR_POOL) {
           pushUnique(replaceUrlHost(primaryTemplate, host));
         }
@@ -153,7 +167,61 @@ export function optimizeStreamUrls(params: {
 }
 
 /**
- * Rewrites all DASH video & audio streams in a Bilibili playurl payload (UGC or PGC).
+ * Rewrites progressive `durl` (.mp4/.flv) streams in a Bilibili playurl payload (UGC or PGC).
+ */
+export function optimizeDurlPayload(
+  payload: Record<string, unknown>,
+  options: { preferredUpos: string; stripPcdn: boolean; enableMultiUpos: boolean }
+): { modified: boolean; streamMirrors: Record<string, string[]> } {
+  const streamMirrors: Record<string, string[]> = {};
+  let modified = false;
+
+  const data = (payload.data ?? payload.result) as Record<string, unknown> | undefined;
+  if (!data || typeof data !== "object") return { modified, streamMirrors };
+
+  const durl = (data.durl ?? (data.video_info as Record<string, unknown> | undefined)?.durl) as
+    | Array<Record<string, unknown>>
+    | undefined;
+  if (!Array.isArray(durl)) return { modified, streamMirrors };
+
+  for (const item of durl) {
+    if (!item || typeof item !== "object") continue;
+    const base = item.url as string | undefined;
+    if (!base) continue;
+    const rawBackups = item.backupUrl ?? item.backup_url;
+    const backups = Array.isArray(rawBackups) ? (rawBackups as string[]) : [];
+    const res = optimizeStreamUrls({
+      baseUrl: base,
+      backupUrls: backups,
+      preferredUpos: options.preferredUpos,
+      stripPcdn: options.stripPcdn,
+      enableMultiUpos: options.enableMultiUpos,
+    });
+    const backupsChanged =
+      res.backupUrls.length !== backups.length ||
+      res.backupUrls.some((u, i) => u !== backups[i]);
+    if (res.baseUrl !== base || backupsChanged) {
+      modified = true;
+    }
+    item.url = res.baseUrl;
+    if (Array.isArray(rawBackups) || res.backupUrls.length > 0) {
+      if ("backupUrl" in item) item.backupUrl = res.backupUrls;
+      if ("backup_url" in item || !("backupUrl" in item)) item.backup_url = res.backupUrls;
+    }
+
+    try {
+      const key = new URL(res.baseUrl).pathname;
+      streamMirrors[key] = res.mirrorPool;
+    } catch {
+      // ignore
+    }
+  }
+
+  return { modified, streamMirrors };
+}
+
+/**
+ * Rewrites all DASH video & audio streams and progressive `durl` streams in a Bilibili playurl payload (UGC or PGC).
  */
 export function optimizePlayUrlPayload(
   payload: Record<string, unknown>,
@@ -172,7 +240,8 @@ export function optimizePlayUrlPayload(
   const patchItem = (item: Record<string, unknown>) => {
     const base = (item.baseUrl ?? item.base_url) as string | undefined;
     if (!base) return;
-    const backups = ((item.backupUrl ?? item.backup_url) as string[] | undefined) ?? [];
+    const rawBackups = item.backupUrl ?? item.backup_url;
+    const backups = Array.isArray(rawBackups) ? (rawBackups as string[]) : [];
     const res = optimizeStreamUrls({
       baseUrl: base,
       backupUrls: backups,
@@ -180,7 +249,10 @@ export function optimizePlayUrlPayload(
       stripPcdn: options.stripPcdn,
       enableMultiUpos: options.enableMultiUpos,
     });
-    if (res.baseUrl !== base || res.backupUrls.length !== backups.length) {
+    const backupsChanged =
+      res.backupUrls.length !== backups.length ||
+      res.backupUrls.some((u, i) => u !== backups[i]);
+    if (res.baseUrl !== base || backupsChanged) {
       modified = true;
     }
     if ("baseUrl" in item) item.baseUrl = res.baseUrl;
@@ -203,6 +275,10 @@ export function optimizePlayUrlPayload(
     if (Array.isArray(dash.dolby?.audio)) dash.dolby.audio.forEach(patchItem);
     if (dash.flac?.audio && typeof dash.flac.audio === "object") patchItem(dash.flac.audio);
   }
+
+  const durlRes = optimizeDurlPayload(payload, options);
+  if (durlRes.modified) modified = true;
+  Object.assign(streamMirrors, durlRes.streamMirrors);
 
   return { modified, streamMirrors };
 }

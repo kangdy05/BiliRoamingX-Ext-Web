@@ -66,11 +66,12 @@ async function initPopup(): Promise<void> {
         : "尚未设置目标 UID";
     }
 
-    if (settings.main_func && settings.area_pac_enabled) {
-      pacCard.hidden = false;
+    const rowSb = document.getElementById("row-sb");
+    if (rowSb) rowSb.hidden = !settings.hidden_unlocked;
+
+    pacCard.hidden = !(settings.hidden_unlocked && settings.main_func && settings.area_pac_enabled);
+    if (!pacCard.hidden) {
       selPac.value = settings.area_pac_active_region;
-    } else {
-      pacCard.hidden = true;
     }
   };
 

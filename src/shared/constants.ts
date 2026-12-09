@@ -182,8 +182,8 @@ export const SPACE_MODULE_TYPES: LabeledOption[] = [
   { value: "cheeseVideo", label: "课堂" },
   { value: "fansDress", label: "粉丝装扮" },
   { value: "favoriteBox", label: "收藏夹" },
-  { value: "comicList", label: "comic list" },
-  { value: "ugcSeasonList", label: "ugc season list" },
+  { value: "comicList", label: "漫画列表" },
+  { value: "ugcSeasonList", label: "视频合集列表" },
   { value: "contractResource", label: "数字藏品展现" },
   { value: "nftShowModule", label: "NFT头像" },
 ];
@@ -270,6 +270,13 @@ export const DEFAULT_AI_PROVIDER_CONFIGS: AiProviderConfigs = {
     },
   ],
 };
+
+export const ALLOWED_ARIA2_MEDIA_HOST_SUFFIXES = [
+  ".bilivideo.com",
+  ".bilivideo.cn",
+  ".akamaized.net",
+  ".hdslb.com",
+] as const;
 
 export const DEFAULT_AI_SUBTITLE_PROMPT =
   "请结合视频主标题和分 P 或剧集标题理解语境，将外文字幕翻译为自然、简洁的简体中文。\n" +

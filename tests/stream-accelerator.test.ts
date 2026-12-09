@@ -6,7 +6,13 @@ import {
   MultiUposStreamAccelerator,
   parseRangeHeader,
 } from "../src/core/stream-accelerator.js";
-import { isPcdnUrl, optimizePlayUrlPayload, optimizeStreamUrls } from "../src/core/upos.js";
+import {
+  isBCacheUrl,
+  isOfficialUposHost,
+  isPcdnUrl,
+  optimizePlayUrlPayload,
+  optimizeStreamUrls,
+} from "../src/core/upos.js";
 
 describe("Scheme 2: Anti-PCDN + Smart UPOS Selection & Mirror Pool", () => {
   it("detects szbdyd / mcdn / pcdn / raw-IP PCDN URLs accurately", () => {
@@ -75,6 +81,96 @@ describe("Scheme 2: Anti-PCDN + Smart UPOS Selection & Mirror Pool", () => {
     expect(payload.data.dash.video[0].baseUrl).toContain("upos-sz-mirrorhw.bilivideo.com");
     expect(streamMirrors["/upgcxcode/01/02/video.m4s"]?.length).toBeGreaterThanOrEqual(4);
     expect(streamMirrors["/upgcxcode/01/02/audio.m4s"]?.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("strips explicit non-standard port :4483 from PCDN mcdn URL while preserving clean path and query", () => {
+    const res = optimizeStreamUrls({
+      baseUrl: "https://xy112x22x33x44xy.mcdn.bilivideo.cn:4483/upgcxcode/a.m4s?bw=128000",
+      backupUrls: [],
+      preferredUpos: "$1",
+      stripPcdn: true,
+      enableMultiUpos: true,
+    });
+
+    const parsed = new URL(res.baseUrl);
+    expect(parsed.port).toBe("");
+    expect(parsed.pathname).toBe("/upgcxcode/a.m4s");
+    expect(parsed.searchParams.get("bw")).toBe("1280000");
+    expect(isPcdnUrl(res.baseUrl)).toBe(false);
+
+    const withExtraQuery = optimizeStreamUrls({
+      baseUrl:
+        "https://xy112x22x33x44xy.mcdn.bilivideo.cn:4483/upgcxcode/a.m4s?bw=128000&deadline=1700000000&uipk=5",
+      preferredUpos: "upos-sz-mirrorcos.bilivideo.com",
+      stripPcdn: true,
+      enableMultiUpos: false,
+    });
+    const parsedExtra = new URL(withExtraQuery.baseUrl);
+    expect(parsedExtra.port).toBe("");
+    expect(parsedExtra.hostname).toBe("upos-sz-mirrorcos.bilivideo.com");
+    expect(parsedExtra.pathname).toBe("/upgcxcode/a.m4s");
+    expect(parsedExtra.searchParams.get("deadline")).toBe("1700000000");
+    expect(parsedExtra.searchParams.get("uipk")).toBe("5");
+    expect(parsedExtra.searchParams.get("bw")).toBe("1280000");
+  });
+
+  it("does NOT inject domestic upos-sz-mirror* hosts for overseas Akamai or aliov CDN hosts", () => {
+    const akamai = optimizeStreamUrls({
+      baseUrl: "https://upos-hz-mirrorakam.akamaized.net/upgcxcode/01/02/video.m4s?bw=1280000",
+      preferredUpos: "$1",
+      stripPcdn: true,
+      enableMultiUpos: true,
+    });
+    expect(akamai.mirrorPool).toHaveLength(1);
+    expect(akamai.mirrorPool[0]).toContain("upos-hz-mirrorakam.akamaized.net");
+    expect(akamai.mirrorPool.some((u) => new URL(u).hostname.startsWith("upos-sz-mirror"))).toBe(false);
+
+    const aliov = optimizeStreamUrls({
+      baseUrl: "https://upos-sz-mirroraliov.bilivideo.com/upgcxcode/01/02/video.m4s?bw=1280000",
+      preferredUpos: "$1",
+      stripPcdn: true,
+      enableMultiUpos: true,
+    });
+    expect(aliov.mirrorPool).toHaveLength(1);
+    expect(aliov.mirrorPool[0]).toContain("upos-sz-mirroraliov.bilivideo.com");
+    expect(
+      aliov.mirrorPool.some((u) => {
+        const host = new URL(u).hostname;
+        return host.startsWith("upos-sz-mirror") && !host.endsWith("ov.bilivideo.com");
+      })
+    ).toBe(false);
+  });
+
+  it("optimizes progressive data.durl streams in optimizePlayUrlPayload", () => {
+    const payload = {
+      code: 0,
+      data: {
+        durl: [
+          {
+            url: "https://xy99.mcdn.bilivideo.cn:4483/upgcxcode/09/10/prog.mp4?bw=200000",
+            backup_url: [
+              "https://bad.szbdyd.com/upgcxcode/09/10/prog.mp4?bw=200000",
+              "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/09/10/prog.mp4?bw=200000",
+            ],
+          },
+        ],
+      },
+    };
+    const { modified, streamMirrors } = optimizePlayUrlPayload(payload, {
+      preferredUpos: "$1",
+      stripPcdn: true,
+      enableMultiUpos: true,
+    });
+
+    expect(modified).toBe(true);
+    expect(isPcdnUrl(payload.data.durl[0].url)).toBe(false);
+    expect(payload.data.durl[0].url).toContain("upos-sz-mirrorcos.bilivideo.com/upgcxcode/09/10/prog.mp4");
+    expect(payload.data.durl[0].url).toContain("bw=1280000");
+    expect(payload.data.durl[0].backup_url.some((u) => isPcdnUrl(u))).toBe(false);
+    expect(streamMirrors["/upgcxcode/09/10/prog.mp4"]?.length).toBeGreaterThanOrEqual(4);
+    expect(isBCacheUrl("https://cn-hk-eq-bcache-01.bilivideo.com/a.m4s")).toBe(true);
+    expect(isOfficialUposHost("upos-sz-mirrorali.bilivideo.com")).toBe(true);
+    expect(isOfficialUposHost("xy1.mcdn.bilivideo.cn")).toBe(false);
   });
 });
 
