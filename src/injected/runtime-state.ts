@@ -23,6 +23,8 @@ const importedSubListeners = new Set<ImportedSubListener>();
 export const runtimeState = {
   /** Key: `${aid}:${cid}` -> subtitle tracks reported by /x/player/wbi/v2 */
   subtitleTracksByKey: new Map<string, SubtitleTrackRef[]>(),
+  latestAid: 0,
+  latestCid: 0,
   latestSubtitleTracks: [] as SubtitleTrackRef[],
   latestSubtitleBcc: null as SubtitleCue[] | null,
   importedSubtitleBcc: null as SubtitleCue[] | null,
@@ -40,6 +42,8 @@ export function emitSubtitleTracks(
   tracks: SubtitleTrackRef[]
 ): void {
   const key = `${aid}:${cid}`;
+  if (aid > 0) runtimeState.latestAid = aid;
+  if (cid > 0) runtimeState.latestCid = cid;
   runtimeState.subtitleTracksByKey.set(key, tracks);
   runtimeState.latestSubtitleTracks = tracks;
   for (const fn of tracksListeners) {

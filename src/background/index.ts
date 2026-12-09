@@ -59,6 +59,8 @@ const ALARM_DAILY_TASKS = "brx_daily_vip_tasks";
 const DNR_RULE_PRIVACY_1 = 9101;
 const DNR_RULE_PRIVACY_2 = 9102;
 const DNR_RULE_DISABLE_AVIF = 9103;
+const DNR_RULE_SW_API_HEADERS = 9104;
+const DNR_RULE_SW_CDN_HEADERS = 9105;
 const MAX_DEBUG_LOGS = 400;
 
 const debugLogs: DebugLogEntry[] = [];
@@ -120,10 +122,76 @@ async function readBiliCookies(): Promise<BiliAuthCookies | null> {
 }
 
 async function syncBrowserRules(settings: RoamingSettings): Promise<void> {
-  // 1. DeclarativeNetRequest rules for Privacy & Disable AVIF
+  // 1. DeclarativeNetRequest rules for SW Bilibili Referer/Origin, Privacy & Disable AVIF
   try {
-    const addRules: chrome.declarativeNetRequest.Rule[] = [];
-    const removeRuleIds = [DNR_RULE_PRIVACY_1, DNR_RULE_PRIVACY_2, DNR_RULE_DISABLE_AVIF];
+    const extDomain = chrome.runtime.id;
+    const addRules: chrome.declarativeNetRequest.Rule[] = [
+      // Extension (Service Worker / Options / Popup) requests to Bilibili APIs & CDNs require
+      // Bilibili Referer & Origin; otherwise bilivideo.com returns 403 on UPOS speed tests
+      // and POST endpoints (AutoCharge / Coupon) reject chrome-extension:// Origin.
+      {
+        id: DNR_RULE_SW_API_HEADERS,
+        priority: 2,
+        action: {
+          type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+          requestHeaders: [
+            {
+              header: "Referer",
+              operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+              value: "https://www.bilibili.com/",
+            },
+            {
+              header: "Origin",
+              operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+              value: "https://www.bilibili.com",
+            },
+          ],
+        },
+        condition: {
+          requestDomains: ["api.bilibili.com", "api.live.bilibili.com", "www.bilibili.com"],
+          initiatorDomains: [extDomain],
+          resourceTypes: [
+            chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+            chrome.declarativeNetRequest.ResourceType.OTHER,
+          ],
+        },
+      },
+      {
+        id: DNR_RULE_SW_CDN_HEADERS,
+        priority: 2,
+        action: {
+          type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+          requestHeaders: [
+            {
+              header: "Referer",
+              operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+              value: "https://www.bilibili.com/",
+            },
+            {
+              header: "Origin",
+              operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+              value: "https://www.bilibili.com",
+            },
+          ],
+        },
+        condition: {
+          requestDomains: ["bilivideo.com", "bilivideo.cn", "akamaized.net", "hdslb.com"],
+          initiatorDomains: [extDomain],
+          resourceTypes: [
+            chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+            chrome.declarativeNetRequest.ResourceType.OTHER,
+            chrome.declarativeNetRequest.ResourceType.MEDIA,
+          ],
+        },
+      },
+    ];
+    const removeRuleIds = [
+      DNR_RULE_PRIVACY_1,
+      DNR_RULE_PRIVACY_2,
+      DNR_RULE_DISABLE_AVIF,
+      DNR_RULE_SW_API_HEADERS,
+      DNR_RULE_SW_CDN_HEADERS,
+    ];
 
     if (settings.disallow_collect_privacy_info) {
       addRules.push(
@@ -535,3 +603,6 @@ chrome.runtime.onMessage.addListener((message: BgRequest, _sender, sendResponse)
   handleMessage(message).then(sendResponse);
   return true; // keep channel open for async response
 });
+
+// Ensure SW DNR rules (Referer/Origin for Bilibili API & CDN) are active on every SW wakeup/reload
+void loadSettings().then((s) => syncBrowserRules(s));

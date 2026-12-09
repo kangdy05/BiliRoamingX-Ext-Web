@@ -147,6 +147,35 @@ function normalizeTrackUrl(url: string): string {
   return url;
 }
 
+function appendSubOp(baseUrl: string, op: "t2cn" | "translate" | "import" | "close"): string {
+  try {
+    const u = new URL(normalizeTrackUrl(baseUrl));
+    u.searchParams.set("brx_sub_op", op);
+    return u.toString();
+  } catch {
+    const sep = baseUrl.includes("?") ? "&" : "?";
+    return `${baseUrl}${sep}brx_sub_op=${op}`;
+  }
+}
+
+function getSubOp(url: string): string | null {
+  try {
+    return new URL(url, location.href).searchParams.get("brx_sub_op");
+  } catch {
+    return null;
+  }
+}
+
+function stripSubOp(url: string): string {
+  try {
+    const u = new URL(url, location.href);
+    u.searchParams.delete("brx_sub_op");
+    return u.toString();
+  } catch {
+    return url.replace(/[?&]brx_sub_op=[^&]+/g, "");
+  }
+}
+
 function transformPlayerV2Payload(
   payload: Record<string, unknown>,
   s: RoamingSettings
@@ -196,7 +225,7 @@ function transformPlayerV2Payload(
           id_str: "999999001",
           lan: "brx-import",
           lan_doc: "漫游导入字幕",
-          subtitle_url: "https://aisubtitle.hdslb.com/bfs/subtitle/brx-import.json#brx_import=1",
+          subtitle_url: appendSubOp("https://aisubtitle.hdslb.com/bfs/subtitle/brx-import.json", "import"),
         });
         modified = true;
       }
@@ -223,27 +252,25 @@ function transformPlayerV2Payload(
         );
 
         if (trad?.subtitle_url) {
-          const base = normalizeTrackUrl(trad.subtitle_url);
           rawTracks.unshift({
             id: 999999002,
             id_str: "999999002",
             lan: "zh-CN",
             lan_doc: "中文（漫游繁转简）",
-            subtitle_url: `${base}#brx_t2cn=1`,
+            subtitle_url: appendSubOp(trad.subtitle_url, "t2cn"),
           });
           modified = true;
         } else {
           const server = s.subtitle_translate_server;
           const foreign = selectForeignSubtitle(refs, server);
           if (foreign?.url) {
-            const base = normalizeTrackUrl(foreign.url);
             const tag = server === "ai" ? "AI" : server === "google" ? "谷歌" : "微软";
             rawTracks.unshift({
               id: 999999003,
               id_str: "999999003",
               lan: "zh-CN",
               lan_doc: `中文（漫游${tag}翻译）`,
-              subtitle_url: `${base}#brx_translate=1`,
+              subtitle_url: appendSubOp(foreign.url, "translate"),
             });
             modified = true;
           }
@@ -270,7 +297,7 @@ function transformPlayerV2Payload(
         id_str: "999999009",
         lan: "brx-close",
         lan_doc: "关闭字幕（漫游）",
-        subtitle_url: "https://aisubtitle.hdslb.com/bfs/subtitle/brx-close.json#brx_close=1",
+        subtitle_url: appendSubOp("https://aisubtitle.hdslb.com/bfs/subtitle/brx-close.json", "close"),
       });
       modified = true;
     }
@@ -283,14 +310,17 @@ async function handleVirtualSubtitleFetch(
   url: string,
   origFetch: typeof fetch
 ): Promise<Response | null> {
-  if (url.includes("#brx_close=1")) {
+  const op = getSubOp(url);
+  if (!op) return null;
+
+  if (op === "close") {
     return new Response(JSON.stringify({ body: [] }), {
       status: 200,
       headers: { "Content-Type": "application/json; charset=utf-8" },
     });
   }
 
-  if (url.includes("#brx_import=1")) {
+  if (op === "import") {
     const cues = runtimeState.importedSubtitleBcc ?? [];
     return new Response(JSON.stringify({ body: cues }), {
       status: 200,
@@ -298,8 +328,8 @@ async function handleVirtualSubtitleFetch(
     });
   }
 
-  const isT2Cn = url.includes("#brx_t2cn=1");
-  const isTranslate = url.includes("#brx_translate=1");
+  const isT2Cn = op === "t2cn";
+  const isTranslate = op === "translate";
   if (!isT2Cn && !isTranslate) return null;
 
   const cached = translatedSubtitleCache.get(url);
@@ -311,7 +341,7 @@ async function handleVirtualSubtitleFetch(
     });
   }
 
-  const cleanUrl = url.split("#")[0];
+  const cleanUrl = stripSubOp(url);
   const resp = await origFetch(cleanUrl);
   if (!resp.ok) return resp;
   const json = (await resp.json()) as { body?: SubtitleCue[] } & Record<string, unknown>;
@@ -425,7 +455,8 @@ async function transformBiliApiJson(
       s.main_func &&
       (code === -10403 || code === -404 || Number(result?.is_preview ?? 0) === 1);
 
-    if (isLimited && (s.hk_server || s.tw_server || s.th_server || s.cn_server)) {
+    const allowHttpArea = s.area_unlock_mode !== "pac";
+    if (isLimited && allowHttpArea && (s.hk_server || s.tw_server || s.th_server || s.cn_server)) {
       const params: Record<string, string> = {};
       u.searchParams.forEach((v, k) => {
         params[k] = v;
@@ -442,7 +473,25 @@ async function transformBiliApiJson(
       if (unlocked.ok && unlocked.data?.ok && unlocked.data.data) {
         payload = unlocked.data.data;
         modified = true;
+        if (s.save_th_history && unlocked.data.area === "th") {
+          try {
+            localStorage.setItem(
+              "brx_last_th_history",
+              JSON.stringify({ ep: params.ep_id, cid: params.cid, ts: Date.now() })
+            );
+          } catch {
+            // ignore
+          }
+        }
         showToast(`漫游X 已通过 [${(unlocked.data.area ?? "").toUpperCase()}] 解析服务器解锁地区限制`);
+      }
+    }
+
+    if (s.allow_download && isPgc) {
+      const r = payload.result as Record<string, unknown> | undefined;
+      if (r && typeof r === "object") {
+        r.allow_download = 1;
+        modified = true;
       }
     }
 
@@ -456,6 +505,7 @@ async function transformBiliApiJson(
   if (path.includes("/pgc/view/web/season") && s.main_func) {
     const code = Number(payload.code ?? 0);
     if (
+      s.area_unlock_mode !== "pac" &&
       (code === -10403 || code === -404) &&
       (s.hk_server || s.tw_server || s.th_server || s.cn_server)
     ) {
@@ -474,6 +524,13 @@ async function transformBiliApiJson(
       });
       if (unlocked.ok && unlocked.data?.ok && unlocked.data.data) {
         payload = unlocked.data.data;
+        modified = true;
+      }
+    }
+    if (s.allow_download) {
+      const resObj = payload.result as { rights?: Record<string, unknown> } | undefined;
+      if (resObj?.rights) {
+        resObj.rights.allow_download = 1;
         modified = true;
       }
     }
@@ -525,9 +582,17 @@ async function transformBiliApiJson(
   // 5. Popular Feed
   if (path.includes("/x/web-interface/popular")) {
     const data = payload.data as { list?: HomeCardLike[] } | undefined;
-    if (data && Array.isArray(data.list) && s.home_filter_apply_to_popular) {
+    if (data && Array.isArray(data.list)) {
       const before = data.list.length;
-      data.list = data.list.filter((it) => !shouldFilterHomeCard(it, s));
+      data.list = data.list.filter((it) => {
+        if (s.block_popular_rcmd_up && (it.goto === "up" || (typeof it.rcmd_reason === "object" && (it.rcmd_reason?.content ?? "").includes("UP")))) {
+          return false;
+        }
+        if (s.home_filter_apply_to_popular && shouldFilterHomeCard(it, s)) {
+          return false;
+        }
+        return true;
+      });
       if (data.list.length !== before) modified = true;
     }
     return { payload, modified };
@@ -645,6 +710,43 @@ async function transformBiliApiJson(
         if (data.result.length !== before) modified = true;
       }
     }
+    // Cross-region bangumi / movie search merge when unlocked & area servers configured
+    if (
+      s.main_func &&
+      s.area_unlock_mode !== "pac" &&
+      (s.search_area_bangumi || s.search_area_movie) &&
+      (s.hk_server || s.tw_server || s.th_server) &&
+      path.includes("/all/v2") &&
+      data &&
+      Array.isArray(data.result)
+    ) {
+      const keyword = u.searchParams.get("keyword") ?? "";
+      if (keyword) {
+        const types: string[] = [];
+        if (s.search_area_bangumi) types.push("media_bangumi");
+        if (s.search_area_movie) types.push("media_ft");
+        for (const st of types) {
+          const r = await callBg<{ ok: boolean; data?: { data?: { result?: SearchItemLike[] } } }>({
+            type: "AREA_UNLOCK_FETCH",
+            endpoint: "search",
+            params: { keyword, search_type: st, page: "1" },
+          });
+          const extra = r.ok && r.data?.ok ? r.data.data?.data?.result : undefined;
+          if (Array.isArray(extra) && extra.length) {
+            const grp = (data.result as Array<{ result_type?: string; data?: SearchItemLike[] }>).find(
+              (g) => g.result_type === st
+            );
+            if (grp && Array.isArray(grp.data)) {
+              const seen = new Set(grp.data.map((x) => x.title));
+              for (const item of extra) {
+                if (!seen.has(item.title)) grp.data.push(item);
+              }
+              modified = true;
+            }
+          }
+        }
+      }
+    }
     return { payload, modified };
   }
 
@@ -694,7 +796,11 @@ function maybeTriggerCommentAudit(
   if (!oid) return;
 
   const runProbe = async (attempt: number) => {
-    const res = await callBg<{ done: boolean; retryDelayMs?: number; report: string }>({
+    const res = await callBg<{
+      done: boolean;
+      retryDelayMs?: number;
+      report: string | { title?: string; message?: string };
+    }>({
       type: "COMMENT_CHECK_POSTED",
       oid,
       rpid,
@@ -703,8 +809,12 @@ function maybeTriggerCommentAudit(
       typeCode,
     });
     if (!res.ok || !res.data) return;
+    const reportText =
+      typeof res.data.report === "string"
+        ? res.data.report
+        : res.data.report?.message || "评论审核检查完成";
     if (res.data.done || attempt >= 2) {
-      showToast(res.data.report, { durationMs: 5500 });
+      showToast(reportText, { durationMs: 5500 });
     } else {
       window.setTimeout(() => void runProbe(attempt + 1), res.data.retryDelayMs ?? 10_000);
     }
@@ -779,13 +889,8 @@ function patchFetch(): void {
       }
     }
 
-    // 2. Virtual subtitle fetch (#brx_t2cn / #brx_translate / #brx_import / #brx_close)
-    if (
-      absUrl.includes("#brx_t2cn=1") ||
-      absUrl.includes("#brx_translate=1") ||
-      absUrl.includes("#brx_import=1") ||
-      absUrl.includes("#brx_close=1")
-    ) {
+    // 2. Virtual subtitle fetch (?brx_sub_op=t2cn|translate|import|close)
+    if (getSubOp(absUrl)) {
       const subResp = await handleVirtualSubtitleFetch(absUrl, origFetch);
       if (subResp) return subResp;
     }
@@ -1029,16 +1134,8 @@ function patchXhr(): void {
       return;
     }
 
-    // Virtual subtitle XHR interception (in case player fetches subtitles via XHR)
-    if (
-      meta &&
-      meta.method === "GET" &&
-      rawFetchRef &&
-      (meta.url.includes("#brx_t2cn=1") ||
-        meta.url.includes("#brx_translate=1") ||
-        meta.url.includes("#brx_import=1") ||
-        meta.url.includes("#brx_close=1"))
-    ) {
+    // Virtual subtitle XHR interception (?brx_sub_op=...)
+    if (meta && meta.method === "GET" && rawFetchRef && getSubOp(meta.url)) {
       const xhr = this;
       handleVirtualSubtitleFetch(meta.url, rawFetchRef)
         .then(async (resp) => {
@@ -1069,19 +1166,46 @@ function patchXhr(): void {
       return;
     }
 
-    // Also inspect JSON XHR responses on Bilibili APIs (e.g. playurl/player/v2)
+    // Intercept JSON XHR responses BEFORE Bilibili's own onreadystatechange/onload reads them
+    // (lazy getter transformation guarantees zero race condition!)
     if (
       meta &&
       (meta.url.includes("api.bilibili.com/x/player/") ||
         meta.url.includes("api.bilibili.com/pgc/player/"))
     ) {
       const xhr = this;
-      xhr.addEventListener("readystatechange", () => {
-        if (xhr.readyState !== 4 || xhr.status !== 200) return;
+      const origRespTextGet = Object.getOwnPropertyDescriptor(
+        XMLHttpRequest.prototype,
+        "responseText"
+      )?.get;
+      const origRespGet = Object.getOwnPropertyDescriptor(
+        XMLHttpRequest.prototype,
+        "response"
+      )?.get;
+
+      let transformedReady = false;
+      let cachedText = "";
+      let cachedParsed: unknown = null;
+
+      const ensureTransformed = () => {
+        if (transformedReady || xhr.readyState !== 4 || xhr.status !== 200) return;
+        transformedReady = true;
         try {
-          const text = typeof xhr.responseText === "string" ? xhr.responseText : "";
-          if (!text.startsWith("{")) return;
-          const parsed = JSON.parse(text) as Record<string, unknown>;
+          const rawVal = origRespGet ? origRespGet.call(xhr) : undefined;
+          const rawText =
+            typeof rawVal === "string"
+              ? rawVal
+              : origRespTextGet && (xhr.responseType === "" || xhr.responseType === "text")
+                ? String(origRespTextGet.call(xhr) ?? "")
+                : rawVal && typeof rawVal === "object"
+                  ? JSON.stringify(rawVal)
+                  : "";
+          if (!rawText || !rawText.startsWith("{")) {
+            cachedText = rawText;
+            cachedParsed = rawVal;
+            return;
+          }
+          const parsed = JSON.parse(rawText) as Record<string, unknown>;
           const curSettings = getSettings();
           let changed = false;
           if (meta.url.includes("/playurl")) {
@@ -1089,19 +1213,35 @@ function patchXhr(): void {
           } else if (meta.url.includes("/x/player/wbi/v2") || meta.url.includes("/x/player/v2")) {
             changed = transformPlayerV2Payload(parsed, curSettings);
           }
-          if (changed) {
-            const rewritten = JSON.stringify(parsed);
-            Object.defineProperties(xhr, {
-              responseText: { configurable: true, get: () => rewritten },
-              response: {
-                configurable: true,
-                get: () => (xhr.responseType === "json" ? parsed : rewritten),
-              },
-            });
-          }
+          cachedParsed = parsed;
+          cachedText = changed ? JSON.stringify(parsed) : rawText;
         } catch {
-          // ignore
+          // fall back cleanly
         }
+      };
+
+      Object.defineProperties(xhr, {
+        responseText: {
+          configurable: true,
+          get() {
+            if (xhr.readyState === 4 && xhr.status === 200) {
+              ensureTransformed();
+              if (cachedText) return cachedText;
+            }
+            return origRespTextGet ? origRespTextGet.call(xhr) : "";
+          },
+        },
+        response: {
+          configurable: true,
+          get() {
+            if (xhr.readyState === 4 && xhr.status === 200) {
+              ensureTransformed();
+              if (xhr.responseType === "json" && cachedParsed !== null) return cachedParsed;
+              if (cachedText) return cachedText;
+            }
+            return origRespGet ? origRespGet.call(xhr) : null;
+          },
+        },
       });
     }
 
@@ -1197,4 +1337,15 @@ export function initNetHook(): void {
   patchXhr();
   patchWebRtcP2p();
   patchClipboardPurify();
+
+  // Suppress automatic homepage refresh on tab refocus when disable_auto_refresh is ON
+  document.addEventListener(
+    "visibilitychange",
+    (e) => {
+      if (getSettings().disable_auto_refresh && location.pathname === "/") {
+        e.stopImmediatePropagation();
+      }
+    },
+    true
+  );
 }

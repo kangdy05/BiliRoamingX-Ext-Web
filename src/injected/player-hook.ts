@@ -1,15 +1,11 @@
 /**
  * MAIN-world Player Enhancement, Subtitle Import/Save & Desktop External Downloader (2A)
  *
- * Implements:
- * - Default / remembered / custom playback speed list + Spacebar long-press speed override
- * - Quality & Hi-Res preference sync
- * - Auto-like on play, disable auto next play
- * - AV number badge display (enable_av)
- * - Time airborne timestamp jump chips (time_airborne)
- * - Local subtitle import (ASS / SRT / VTT / BCC) with live overlay + save current subtitle (SRT / BCC)
- * - Feature 2 (2A): External Video Downloader toolbar button + confirmation modal / direct launch
- *   supporting Custom URI protocol template, Copy URL / CLI command (BBDown/yt-dlp), and Aria2/Motrix JSON-RPC
+ * Fixed & hardened:
+ * - NEVER mutates Vue's hydrated .video-toolbar-left DOM children -> ZERO SSR hydration crashes!
+ * - Mounts dedicated #brx-toolbar-row sibling bar AFTER page load/hydration
+ * - Long-press speed bound to ArrowRight (NOT Spacebar, which controls native play/pause!)
+ * - Supports remember_lossless_setting, prefer_hires, disable_auto_select, disable_auto_subscribe
  */
 
 import { renderDownloadTemplate } from "../core/downloader.js";
@@ -36,6 +32,7 @@ let importedOverlayEl: HTMLDivElement | null = null;
 let longPressActive = false;
 let preLongPressRate = 1;
 let longPressTimer: number | null = null;
+let pageHydrated = false;
 
 function getCurrentVideoMeta(): {
   bvid: string;
@@ -204,7 +201,11 @@ function onExternalDownloaderClick(): void {
 // =========================================================================
 // Subtitle Import (ASS/SRT/VTT/BCC) & Save (SRT/BCC)
 // =========================================================================
-function triggerFileDownload(filename: string, content: string, mime = "text/plain;charset=utf-8"): void {
+function triggerFileDownload(
+  filename: string,
+  content: string,
+  mime = "text/plain;charset=utf-8"
+): void {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -308,7 +309,11 @@ function openSubtitleModal(): void {
       return;
     }
     const baseName = (meta.title || meta.bvid || "subtitle").replace(/[\\/:*?"<>|]/g, "_");
-    triggerFileDownload(`${baseName}.bcc.json`, JSON.stringify({ body: cues }, null, 2), "application/json");
+    triggerFileDownload(
+      `${baseName}.bcc.json`,
+      JSON.stringify({ body: cues }, null, 2),
+      "application/json"
+    );
     showToast(`已导出 BCC 字幕（${cues.length} 条）`);
     close();
   });
@@ -342,86 +347,116 @@ function updateImportedSubtitleOverlay(video: HTMLVideoElement): void {
 }
 
 // =========================================================================
-// Toolbar Injection (External Downloader + Subtitle Import/Save + AV Badge)
+// Safe Floating Video Action Dock mounted directly on document.body
+// Strictly outside Vue #app -> ZERO SSR hydration crashes on any video/bangumi page!
 // =========================================================================
 function injectVideoToolbarWidgets(): void {
-  if (!location.pathname.startsWith("/video/") && !location.pathname.startsWith("/bangumi/play/")) {
+  if (!document.body || window.self !== window.top) return;
+  const isVideoPage =
+    location.pathname.startsWith("/video/") ||
+    location.pathname.startsWith("/bangumi/play/") ||
+    location.pathname.startsWith("/list/");
+  if (!isVideoPage) {
+    document.getElementById("brx-toolbar-row")?.remove();
     return;
   }
-  const s = getSettings();
-  const toolbar =
-    document.querySelector(".video-toolbar-left") ||
-    document.querySelector(".toolbar-left") ||
-    document.querySelector(".media-tool-bar");
 
-  if (toolbar) {
-    // External Downloader button
-    const existingDl = document.getElementById("brx-ext-dl-btn");
-    if (s.external_downloader && !existingDl) {
-      const btn = document.createElement("button");
-      btn.id = "brx-ext-dl-btn";
-      btn.type = "button";
-      btn.className = "brx-toolbar-btn";
-      btn.title = "使用外部视频下载器下载当前视频（漫游X）";
-      btn.textContent = "⬇ 外部下载";
-      btn.addEventListener("click", (e) => {
+  const s = getSettings();
+  const meta = getCurrentVideoMeta();
+  const needBar = s.external_downloader || s.subtitle_import_save || (s.enable_av && meta.aid > 0);
+
+  let row = document.getElementById("brx-toolbar-row") as HTMLDivElement | null;
+  if (!needBar) {
+    row?.remove();
+    return;
+  }
+
+  if (!row || !row.isConnected) {
+    row = document.createElement("div");
+    row.id = "brx-toolbar-row";
+    row.className = "brx-toolbar-row";
+    document.body.appendChild(row);
+  }
+
+  // Ensure label tag exists
+  if (!row.querySelector(".brx-toolbar-tag")) {
+    const tag = document.createElement("span");
+    tag.className = "brx-toolbar-tag";
+    tag.textContent = "漫游X";
+    row.appendChild(tag);
+  }
+
+  // External Downloader button
+  let dlBtn = document.getElementById("brx-ext-dl-btn") as HTMLButtonElement | null;
+  if (s.external_downloader) {
+    if (!dlBtn) {
+      dlBtn = document.createElement("button");
+      dlBtn.id = "brx-ext-dl-btn";
+      dlBtn.type = "button";
+      dlBtn.className = "brx-toolbar-btn";
+      dlBtn.title = "使用外部视频下载器下载当前视频（漫游X）";
+      dlBtn.textContent = "⬇ 外部下载";
+      dlBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
         onExternalDownloaderClick();
       });
-      toolbar.appendChild(btn);
-    } else if (!s.external_downloader && existingDl) {
-      existingDl.remove();
+      row.appendChild(dlBtn);
     }
+  } else {
+    dlBtn?.remove();
+  }
 
-    // Subtitle Import / Save button
-    const existingSub = document.getElementById("brx-sub-io-btn");
-    if (s.subtitle_import_save && !existingSub) {
-      const btn = document.createElement("button");
-      btn.id = "brx-sub-io-btn";
-      btn.type = "button";
-      btn.className = "brx-toolbar-btn";
-      btn.title = "导入本地字幕 (ASS/SRT/VTT/BCC) 或保存当前字幕";
-      btn.textContent = "字幕导入/保存";
-      btn.addEventListener("click", (e) => {
+  // Subtitle Import / Save button
+  let subBtn = document.getElementById("brx-sub-io-btn") as HTMLButtonElement | null;
+  if (s.subtitle_import_save) {
+    if (!subBtn) {
+      subBtn = document.createElement("button");
+      subBtn.id = "brx-sub-io-btn";
+      subBtn.type = "button";
+      subBtn.className = "brx-toolbar-btn";
+      subBtn.title = "导入本地字幕 (ASS/SRT/VTT/BCC) 或保存当前字幕";
+      subBtn.textContent = "字幕导入/保存";
+      subBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
         openSubtitleModal();
       });
-      toolbar.appendChild(btn);
-    } else if (!s.subtitle_import_save && existingSub) {
-      existingSub.remove();
+      row.appendChild(subBtn);
     }
+  } else {
+    subBtn?.remove();
   }
 
   // AV Number Badge (enable_av)
-  const existingAv = document.getElementById("brx-av-badge");
-  const meta = getCurrentVideoMeta();
+  let avBadge = document.getElementById("brx-av-badge") as HTMLSpanElement | null;
   if (s.enable_av && meta.aid > 0) {
-    const infoBar = document.querySelector(".video-info-detail-list, .video-data");
-    if (infoBar) {
-      const badge = existingAv || document.createElement("span");
-      badge.id = "brx-av-badge";
-      badge.className = "brx-av-badge";
-      badge.textContent = `av${meta.aid}`;
-      badge.title = "点击复制 AV 号";
-      if (!existingAv) {
-        badge.addEventListener("click", () => {
-          void copyTextSafe(`av${meta.aid}`);
-          showToast(`已复制 av${meta.aid}`);
-        });
-        infoBar.appendChild(badge);
-      }
+    if (!avBadge) {
+      avBadge = document.createElement("span");
+      avBadge.id = "brx-av-badge";
+      avBadge.className = "brx-av-badge";
+      avBadge.title = "点击复制 AV 号";
+      avBadge.addEventListener("click", () => {
+        const curAid = avBadge?.dataset.aid;
+        if (curAid) {
+          void copyTextSafe(`av${curAid}`);
+          showToast(`已复制 av${curAid}`);
+        }
+      });
+      row.appendChild(avBadge);
     }
-  } else if (!s.enable_av && existingAv) {
-    existingAv.remove();
+    avBadge.dataset.aid = String(meta.aid);
+    avBadge.textContent = `av${meta.aid}`;
+  } else {
+    avBadge?.remove();
   }
 }
 
 // =========================================================================
-// Playback Speed, Custom Speed Menu, Long-Press, Auto-Like, Disable Auto Next
+// Playback Speed, Custom Speed Menu, ArrowRight Long-Press, Auto-Like, Auto-Next
 // =========================================================================
 function applyCustomSpeedMenu(): void {
+  if (!pageHydrated) return;
   const s = getSettings();
   if (!s.playback_speed_override.trim()) return;
   const menu = document.querySelector(".bpx-player-ctrl-playbackrate-menu");
@@ -476,12 +511,14 @@ function bindVideoElement(video: HTMLVideoElement): void {
     applyInitialSpeed();
     const s = getSettings();
     const key = location.pathname;
-    if (s.auto_like && autoLikedKey !== key) {
+    if (s.auto_like && pageHydrated && autoLikedKey !== key) {
       autoLikedKey = key;
-      const likeBtn = document.querySelector<HTMLElement>(
-        ".video-like:not(.on), .toolbar-left-item-wrap .video-like:not(.on)"
-      );
-      if (likeBtn) {
+      const likeBtn = document.querySelector<HTMLElement>(".video-like");
+      if (
+        likeBtn &&
+        !likeBtn.classList.contains("on") &&
+        !likeBtn.classList.contains("active")
+      ) {
         likeBtn.click();
         showToast("漫游X 已自动点赞", { durationMs: 1800 });
       }
@@ -508,7 +545,6 @@ function bindVideoElement(video: HTMLVideoElement): void {
   video.addEventListener("ended", () => {
     const s = getSettings();
     if (s.disable_auto_next_play) {
-      // Cancel Bilibili's auto-play countdown if present
       const cancelBtn = document.querySelector<HTMLElement>(
         ".bpx-player-ending-related-item-cancel, .next-play .switch-button.on"
       );
@@ -520,10 +556,11 @@ function bindVideoElement(video: HTMLVideoElement): void {
 }
 
 function bindLongPressControls(): void {
+  // Bilibili Web uses ArrowRight long-press for speed boost (NEVER hijack Spacebar play/pause!)
   document.addEventListener(
     "keydown",
     (e) => {
-      if (e.code !== "Space" || e.repeat) return;
+      if (e.code !== "ArrowRight") return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -535,16 +572,20 @@ function bindLongPressControls(): void {
       }
       const s = getSettings();
       if (s.disable_player_long_press) {
+        if (e.repeat) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+        }
         return;
       }
-      if (s.long_press_playback_speed > 0 && activeVideoEl) {
+      if (!e.repeat && s.long_press_playback_speed > 0 && activeVideoEl) {
         longPressTimer = window.setTimeout(() => {
           if (!activeVideoEl) return;
           longPressActive = true;
           preLongPressRate = activeVideoEl.playbackRate;
           activeVideoEl.playbackRate = s.long_press_playback_speed;
-          showToast(`长按倍速 ${s.long_press_playback_speed}x`, { durationMs: 1200 });
-        }, 320);
+          showToast(`长按右方向键倍速 ${s.long_press_playback_speed}x`, { durationMs: 1200 });
+        }, 380);
       }
     },
     true
@@ -553,7 +594,7 @@ function bindLongPressControls(): void {
   document.addEventListener(
     "keyup",
     (e) => {
-      if (e.code !== "Space") return;
+      if (e.code !== "ArrowRight") return;
       if (longPressTimer !== null) {
         window.clearTimeout(longPressTimer);
         longPressTimer = null;
@@ -568,9 +609,10 @@ function bindLongPressControls(): void {
 }
 
 // =========================================================================
-// Time Airborne (clickable timestamp jumps in description & comments)
+// Time Airborne (clickable timestamp jumps in description & legacy comments)
 // =========================================================================
 function bindTimeAirborne(): void {
+  if (!pageHydrated) return;
   const s = getSettings();
   if (!s.time_airborne) return;
   const targets = document.querySelectorAll<HTMLElement>(
@@ -609,25 +651,44 @@ function bindTimeAirborne(): void {
 
 function syncBiliPlayerProfilePrefs(): void {
   const s = getSettings();
-  if (!s.disable_auto_next_play && s.full_screen_quality === "0" && !s.prefer_hires) return;
+  if (
+    !s.disable_auto_next_play &&
+    s.full_screen_quality === "0" &&
+    !s.prefer_hires &&
+    !s.remember_lossless_setting
+  ) {
+    return;
+  }
   try {
     const raw = localStorage.getItem("bpx_player_profile");
     if (!raw) return;
     const prof = JSON.parse(raw) as Record<string, unknown>;
     let changed = false;
-    if (s.disable_auto_next_play && prof.media && typeof prof.media === "object") {
+    if (prof.media && typeof prof.media === "object") {
       const m = prof.media as Record<string, unknown>;
-      if (m.handOff !== 0) {
+      if (s.disable_auto_next_play && m.handOff !== 0) {
         m.handOff = 0;
         changed = true;
       }
-    }
-    if (s.full_screen_quality !== "0" && prof.media && typeof prof.media === "object") {
-      const m = prof.media as Record<string, unknown>;
-      const qn = Number(s.full_screen_quality);
-      if (qn > 0 && m.quality !== qn) {
-        m.quality = qn;
+      if (s.full_screen_quality !== "0") {
+        const qn = Number(s.full_screen_quality);
+        if (qn > 0 && m.quality !== qn) {
+          m.quality = qn;
+          changed = true;
+        }
+      }
+      if (s.prefer_hires && m.audioQuality !== 30251) {
+        m.audioQuality = 30251;
         changed = true;
+      }
+      if (s.remember_lossless_setting) {
+        const saved = localStorage.getItem("brx_lossless_enabled");
+        if (saved === "1" && m.audioQuality !== 30251) {
+          m.audioQuality = 30251;
+          changed = true;
+        } else if (m.audioQuality === 30251) {
+          localStorage.setItem("brx_lossless_enabled", "1");
+        }
       }
     }
     if (changed) {
@@ -635,6 +696,29 @@ function syncBiliPlayerProfilePrefs(): void {
     }
   } catch {
     // ignore
+  }
+}
+
+function applyAutoSelectAndSubscribeGuards(): void {
+  if (!pageHydrated) return;
+  const s = getSettings();
+  if (s.disable_auto_select) {
+    const autoSwitch = document.querySelector<HTMLElement>(
+      ".base-video-sections-v1 .switch-button.on, .next-play .switch-button.on"
+    );
+    if (autoSwitch && !autoSwitch.dataset.brxAutoOff) {
+      autoSwitch.dataset.brxAutoOff = "1";
+      autoSwitch.click();
+    }
+  }
+  if (s.disable_auto_subscribe) {
+    const subCheck = document.querySelector<HTMLInputElement>(
+      'input[type="checkbox"][class*="subscribe"]:checked'
+    );
+    if (subCheck && !subCheck.dataset.brxUnsub) {
+      subCheck.dataset.brxUnsub = "1";
+      subCheck.click();
+    }
   }
 }
 
@@ -649,6 +733,28 @@ function escapeHtml(s: string): string {
 export function initPlayerHook(): void {
   bindLongPressControls();
   syncBiliPlayerProfilePrefs();
+
+  const markHydrated = (delayMs: number) => {
+    window.setTimeout(() => {
+      if (pageHydrated) return;
+      pageHydrated = true;
+      injectVideoToolbarWidgets();
+      applyCustomSpeedMenu();
+      bindTimeAirborne();
+      applyAutoSelectAndSubscribeGuards();
+    }, delayMs);
+  };
+
+  if (document.readyState === "complete") {
+    markHydrated(400);
+  } else {
+    if (document.readyState === "interactive") {
+      markHydrated(1800);
+    } else {
+      document.addEventListener("DOMContentLoaded", () => markHydrated(1800), { once: true });
+    }
+    window.addEventListener("load", () => markHydrated(400), { once: true });
+  }
 
   onSettingsChange(() => {
     syncBiliPlayerProfilePrefs();
@@ -670,15 +776,13 @@ export function initPlayerHook(): void {
 
     const v = document.querySelector<HTMLVideoElement>(".bpx-player-video-wrap video, video");
     if (v) bindVideoElement(v);
-    injectVideoToolbarWidgets();
-    applyCustomSpeedMenu();
-    bindTimeAirborne();
+    if (pageHydrated) {
+      injectVideoToolbarWidgets();
+      applyCustomSpeedMenu();
+      bindTimeAirborne();
+      applyAutoSelectAndSubscribeGuards();
+    }
   };
 
   window.setInterval(tick, 1200);
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", tick, { once: true });
-  } else {
-    tick();
-  }
 }

@@ -48,7 +48,15 @@ function getVideoIdentity(): {
     __INITIAL_STATE__?: {
       bvid?: string;
       aid?: number;
-      videoData?: { bvid?: string; aid?: number; cid?: number; duration?: number; title?: string };
+      p?: number;
+      videoData?: {
+        bvid?: string;
+        aid?: number;
+        cid?: number;
+        duration?: number;
+        title?: string;
+        pages?: Array<{ page?: number; cid?: number; duration?: number }>;
+      };
       epInfo?: { bvid?: string; aid?: number; cid?: number; duration?: number; longTitle?: string };
     };
   }).__INITIAL_STATE__;
@@ -65,7 +73,13 @@ function getVideoIdentity(): {
       aid = 0;
     }
   }
-  const cid = Number(init?.videoData?.cid || init?.epInfo?.cid || 0);
+  const pNum = Number(new URLSearchParams(location.search).get("p") || init?.p || 1);
+  const pageCid = init?.videoData?.pages?.find((pg) => pg.page === pNum)?.cid ?? 0;
+  const cid = Number(
+    (runtimeState.latestAid === aid && runtimeState.latestCid > 0
+      ? runtimeState.latestCid
+      : pageCid || init?.videoData?.cid || init?.epInfo?.cid) || 0
+  );
   const videoEl = document.querySelector<HTMLVideoElement>(".bpx-player-video-wrap video, video");
   const durationSec = Math.round(
     (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0

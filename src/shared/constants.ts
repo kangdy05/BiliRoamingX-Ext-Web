@@ -48,8 +48,8 @@ export const UPOS_SERVERS: LabeledOption[] = [
 
 export const DEFAULT_UPOS_MIRROR_POOL = [
   "upos-sz-mirrorali.bilivideo.com",
-  "upos-sz-mirrorhw.bilivideo.com",
   "upos-sz-mirrorcos.bilivideo.com",
+  "upos-sz-mirror08c.bilivideo.com",
   "upos-sz-mirrorbos.bilivideo.com",
 ];
 

@@ -28,6 +28,7 @@
     "type": "module"
   },
   "permissions": [
+    "activeTab",
     "storage",
     "cookies",
     "alarms",

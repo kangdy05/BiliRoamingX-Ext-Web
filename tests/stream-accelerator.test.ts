@@ -33,8 +33,17 @@ describe("Scheme 2: Anti-PCDN + Smart UPOS Selection & Mirror Pool", () => {
     expect(res.baseUrl).toContain("bw=1280000");
     expect(res.mirrorPool.some((u) => isPcdnUrl(u))).toBe(false);
     expect(res.mirrorPool.length).toBeGreaterThanOrEqual(4);
-    expect(res.mirrorPool.some((u) => u.includes("upos-sz-mirrorhw.bilivideo.com"))).toBe(true);
+    expect(res.mirrorPool.some((u) => u.includes("upos-sz-mirror08c.bilivideo.com"))).toBe(true);
     expect(res.mirrorPool.some((u) => u.includes("upos-sz-mirrorcos.bilivideo.com"))).toBe(true);
+
+    // Must NEVER downgrade high-bitrate 4K/8K bw param (e.g. bw=17533021)
+    const highBw = optimizeStreamUrls({
+      baseUrl: "https://upos-sz-mirrorcoso1.bilivideo.com/upgcxcode/4k.m4s?bw=17533021&os=coso1bv",
+      preferredUpos: "$1",
+      stripPcdn: true,
+      enableMultiUpos: false,
+    });
+    expect(highBw.baseUrl).toContain("bw=17533021");
   });
 
   it("rewrites full DASH playurl payload (video + audio + flac) and registers mirror paths", () => {
@@ -174,6 +183,13 @@ describe("Scheme 1: Multi-UPOS Concurrent Sliding-Window Prefetch Accelerator (R
       "bytes=0-1023"
     );
     expect(probe).toBeNull();
+
+    // Open-ended Range (bytes=0-) must pass through cleanly without truncating to 1 chunk
+    const openRange = await accel.handleRangeRequest(
+      `http://127.0.0.1:${port1}/upgcxcode/test.m4s`,
+      "bytes=0-"
+    );
+    expect(openRange).toBeNull();
   });
 
   it("delivers byte-for-byte SHA-256 identical stream with multi-mirror prefetch & cache hits", async () => {

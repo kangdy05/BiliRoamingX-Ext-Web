@@ -1,34 +1,63 @@
 /* BiliRoamingX-Ext Web — In-Page UI Styles (strictly prefixed .brx-*) */
 
-.brx-nav-li {
-  display: inline-flex;
-  align-items: center;
-  margin-right: 8px;
-}
-
-.brx-nav-btn {
+/* Non-intrusive floating "漫游X" entry pill (mounted on document.body outside Vue #app) */
+.brx-floating-entry {
+  position: fixed;
+  right: 16px;
+  bottom: 92px;
+  z-index: 99990;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 14px;
+  height: 34px;
+  min-width: max-content;
+  padding: 0 13px;
+  border-radius: 17px;
   border: 1px solid rgba(251, 114, 153, 0.55);
-  background: rgba(251, 114, 153, 0.14);
+  background: rgba(255, 255, 255, 0.94);
   color: #fb7299;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 700;
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(6px);
+  transition: background 0.15s ease, color 0.15s ease, transform 0.14s ease, opacity 0.15s ease;
+  opacity: 0.86;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
-.brx-nav-btn:hover {
+.brx-floating-entry:hover {
   background: #fb7299;
   color: #ffffff;
-  transform: translateY(-1px);
+  opacity: 1;
+  transform: translateY(-2px);
+}
+
+/* Sleek floating video action dock mounted on document.body (100% outside Vue #app -> ZERO hydration crashes!) */
+.brx-toolbar-row {
+  position: fixed;
+  right: 16px;
+  bottom: 136px;
+  z-index: 99989;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.brx-toolbar-row > * {
+  pointer-events: auto;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(6px);
+  background: rgba(255, 255, 255, 0.94);
+}
+
+.brx-toolbar-tag {
+  display: none;
 }
 
 /* Toast Host */
@@ -96,9 +125,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
+  height: 28px;
   padding: 0 11px;
-  margin-left: 10px;
   border-radius: 6px;
   border: 1px solid rgba(251, 114, 153, 0.45);
   background: rgba(251, 114, 153, 0.08);

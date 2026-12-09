@@ -6,7 +6,8 @@
  *    in sessionStorage so MAIN-world document_start hooks never race with async storage.
  * 2. Listens to chrome.storage.onChanged and pushes live SETTINGS_SYNC updates to MAIN world.
  * 3. Proxies typed BgRequest RPC calls from MAIN world -> Background Service Worker -> MAIN world.
- * 4. Injects a clean, native-looking "漫游X" settings shortcut button into Bilibili's navbar.
+ * 4. Mounts a sleek floating "漫游X" quick settings button on document.body AFTER page load
+ *    (strictly outside Vue's #app SSR tree so it NEVER causes Vue hydration errors!).
  */
 
 import { BRIDGE_CHANNEL, type BgRequest, type BgResponse } from "../shared/messages.js";
@@ -114,28 +115,18 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 void syncInitialSettings();
 
 // =========================================================================
-// Inject native-styled "漫游X" entry button into Bilibili top header
+// Mount non-intrusive floating "漫游X" settings button directly on document.body
+// Strictly outside Vue #app tree -> ZERO SSR hydration conflicts & ZERO clipping
 // =========================================================================
-function injectNavbarEntry(): void {
-  if (document.getElementById("brx-nav-entry")) return;
-  const targets = [
-    ".right-entry",
-    ".bili-header__bar .right-entry",
-    ".link-navbar .right-part",
-    "#internationalHeader .nav-user-center",
-  ];
-
-  let container: Element | null = null;
-  for (const sel of targets) {
-    container = document.querySelector(sel);
-    if (container) break;
-  }
-  if (!container) return;
+function mountFloatingEntry(): void {
+  if (!document.body || document.getElementById("brx-nav-entry")) return;
+  // Don't mount inside embedded player iframes
+  if (window.self !== window.top) return;
 
   const btn = document.createElement("button");
   btn.id = "brx-nav-entry";
   btn.type = "button";
-  btn.className = "brx-nav-btn";
+  btn.className = "brx-floating-entry";
   btn.title = "打开哔哩漫游X 扩展版设置";
   btn.textContent = "漫游X";
   btn.addEventListener("click", (e) => {
@@ -143,31 +134,25 @@ function injectNavbarEntry(): void {
     e.stopPropagation();
     void chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" } satisfies BgRequest);
   });
-
-  if (container.tagName === "UL") {
-    const li = document.createElement("li");
-    li.className = "right-entry-item brx-nav-li";
-    li.appendChild(btn);
-    container.prepend(li);
-  } else {
-    container.prepend(btn);
-  }
+  document.body.appendChild(btn);
 }
 
-function bootNavbarObserver(): void {
-  injectNavbarEntry();
-  let tries = 0;
-  const timer = window.setInterval(() => {
-    tries++;
-    injectNavbarEntry();
-    if (document.getElementById("brx-nav-entry") || tries > 20) {
-      window.clearInterval(timer);
-    }
-  }, 800);
-}
-
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", bootNavbarObserver, { once: true });
+// Mount on window.load OR DOMContentLoaded + 1800ms (whichever fires first)
+// so slow ad/tracking pixels never block mounting, while Vue SSR hydration finishes cleanly first!
+if (document.readyState === "complete") {
+  window.setTimeout(mountFloatingEntry, 300);
 } else {
-  bootNavbarObserver();
+  const scheduleFallback = () => window.setTimeout(mountFloatingEntry, 1800);
+  if (document.readyState === "interactive") {
+    scheduleFallback();
+  } else {
+    document.addEventListener("DOMContentLoaded", scheduleFallback, { once: true });
+  }
+  window.addEventListener(
+    "load",
+    () => {
+      window.setTimeout(mountFloatingEntry, 300);
+    },
+    { once: true }
+  );
 }

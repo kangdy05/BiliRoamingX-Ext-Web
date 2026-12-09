@@ -7,7 +7,21 @@ import { DEFAULT_UPOS_MIRROR_POOL } from "../shared/constants.js";
 
 const IP_PCDN_REGEX = /^https?:\/\/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/;
 const BCACHE_REGEX = /^https?:\/\/cn-.*\.bilivideo/;
-const URL_BW_REGEX = /(bw=[^&]*)/;
+const URL_BW_REGEX = /([?&]bw=)(\d+)/;
+
+/**
+ * Only raises artificially throttled low `bw` values up to 1280000;
+ * NEVER downgrades high-bitrate 4K/8K streams (e.g. bw=17533021)!
+ */
+function ensureMinimumBandwidthParam(url: string): string {
+  return url.replace(URL_BW_REGEX, (full, prefix: string, val: string) => {
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 0 && num < 1280000) {
+      return `${prefix}1280000`;
+    }
+    return full;
+  });
+}
 
 export function isPcdnUrl(url: string): boolean {
   if (!url) return false;
@@ -45,7 +59,7 @@ export function replaceUrlHost(rawUrl: string, targetHost: string): string {
           : u.hostname;
     u.hostname = chosen;
     if (u.protocol === "http:") u.protocol = "https:";
-    return u.toString().replace(URL_BW_REGEX, "bw=1280000");
+    return ensureMinimumBandwidthParam(u.toString());
   } catch {
     return rawUrl;
   }
@@ -91,7 +105,7 @@ export function optimizeStreamUrls(params: {
   } else if (params.preferredUpos && params.preferredUpos !== "$1") {
     primaryTemplate = replaceUrlHost(primaryTemplate, params.preferredUpos);
   } else {
-    primaryTemplate = primaryTemplate.replace(URL_BW_REGEX, "bw=1280000");
+    primaryTemplate = ensureMinimumBandwidthParam(primaryTemplate);
   }
 
   const mirrorSet = new Set<string>();
@@ -112,7 +126,7 @@ export function optimizeStreamUrls(params: {
 
   // Add clean non-PCDN originals
   for (const u of nonPcdn) {
-    pushUnique(u.replace(URL_BW_REGEX, "bw=1280000"));
+    pushUnique(ensureMinimumBandwidthParam(u));
   }
 
   // Add interchangeable official UPOS mirror domains for Scheme 1 multi-TCP round-robin

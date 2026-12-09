@@ -300,7 +300,8 @@ export class MultiUposStreamAccelerator {
             return new Uint8Array(0);
           }
 
-          if (!resp.ok && resp.status !== 206) {
+          if (resp.status !== 206) {
+            // Never cache HTTP 200 full-file responses into a single chunk slot!
             if (this.config.autoFailover && attempt < candidates.length - 1) {
               this.penalizeHost(targetUrl);
               this.stats.failovers++;
@@ -397,8 +398,13 @@ export class MultiUposStreamAccelerator {
     const range = parseRangeHeader(rangeHeader);
     if (!range) return null;
 
+    // Pass through open-ended ranges (bytes=start-) so we never truncate a stream expecting EOF
+    if (range.end === null) {
+      return null;
+    }
+
     // Pass through tiny init segments (< 4 KB at byte 0) directly so metadata/moov probes are zero-overhead
-    if (range.start === 0 && range.end !== null && range.end < 4096) {
+    if (range.start === 0 && range.end < 4096) {
       return null;
     }
 
