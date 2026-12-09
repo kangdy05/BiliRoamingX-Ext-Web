@@ -1,0 +1,69 @@
+{
+  "manifest_version": 3,
+  "name": "哔哩漫游X 扩展版 (BiliRoamingX-Ext Web)",
+  "short_name": "漫游X Web",
+  "version": "1.28.7.2",
+  "description": "修改版哔哩漫游X（v1.28.7 + 5项扩展）网页端完整移植：去PCDN与多UPOS滑窗流加速、AI字幕翻译、Re:BSB与AI本地空降、5B币自动充电、外部下载器、地区解锁与全分区净化。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "哔哩漫游X 扩展版",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "storage",
+    "cookies",
+    "alarms",
+    "declarativeNetRequest",
+    "proxy"
+  ],
+  "host_permissions": [
+    "*://*.bilibili.com/*",
+    "*://*.bilivideo.com/*",
+    "*://*.bilivideo.cn/*",
+    "*://*.hdslb.com/*",
+    "*://*.akamaized.net/*",
+    "*://b23.tv/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["*://*.bilibili.com/*"],
+      "js": ["injected.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["*://*.bilibili.com/*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["options.html", "options.js", "options.css", "icons/*.png"],
+      "matches": ["*://*.bilibili.com/*"]
+    }
+  ]
+}

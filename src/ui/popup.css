@@ -1,0 +1,187 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 340px;
+  background: #f4f5f7;
+  color: #18191c;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+}
+
+.popup-root {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.popup-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.popup-brand img {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+
+.popup-brand h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.popup-brand small {
+  color: #61666d;
+  font-size: 11px;
+}
+
+.btn-pink {
+  border: none;
+  border-radius: 7px;
+  padding: 6px 11px;
+  background: #fb7299;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-pink:hover {
+  background: #e85a84;
+}
+
+.popup-card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 4px 12px;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid #f2f3f5;
+}
+
+.toggle-row:last-child {
+  border-bottom: none;
+}
+
+.toggle-row strong {
+  display: block;
+  font-size: 12.5px;
+}
+
+.toggle-row small {
+  color: #61666d;
+  font-size: 11px;
+}
+
+.pac-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.pac-row select {
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 38px;
+  height: 21px;
+  flex-shrink: 0;
+}
+
+.switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.slider {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  background: #d1d5db;
+  border-radius: 21px;
+  transition: 0.16s;
+}
+
+.slider::before {
+  content: "";
+  position: absolute;
+  width: 15px;
+  height: 15px;
+  left: 3px;
+  top: 3px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: 0.16s;
+}
+
+.switch input:checked + .slider {
+  background: #fb7299;
+}
+
+.switch input:checked + .slider::before {
+  transform: translateX(17px);
+}
+
+.popup-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn-ghost {
+  flex: 1;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 7px 8px;
+  background: #ffffff;
+  color: #18191c;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-ghost:hover {
+  background: #f9fafb;
+  border-color: #fb7299;
+  color: #fb7299;
+}
+
+.popup-status {
+  background: #18191c;
+  color: #ffffff;
+  border-radius: 7px;
+  padding: 7px 10px;
+  font-size: 12px;
+}

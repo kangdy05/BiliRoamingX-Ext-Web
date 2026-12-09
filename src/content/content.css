@@ -1,0 +1,378 @@
+/* BiliRoamingX-Ext Web — In-Page UI Styles (strictly prefixed .brx-*) */
+
+.brx-nav-li {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 8px;
+}
+
+.brx-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 14px;
+  border: 1px solid rgba(251, 114, 153, 0.55);
+  background: rgba(251, 114, 153, 0.14);
+  color: #fb7299;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.brx-nav-btn:hover {
+  background: #fb7299;
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+/* Toast Host */
+#brx-toast-host {
+  position: fixed;
+  left: 50%;
+  bottom: 42px;
+  transform: translateX(-50%);
+  z-index: 2147483640;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.brx-toast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 520px;
+  padding: 9px 16px;
+  border-radius: 8px;
+  background: rgba(24, 25, 28, 0.92);
+  color: #ffffff;
+  font-size: 13px;
+  line-height: 1.45;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(8px);
+  animation: brx-fade-in 0.18s ease;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.brx-toast-action {
+  border: none;
+  border-radius: 5px;
+  padding: 3px 9px;
+  background: #fb7299;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.brx-toast-action:hover {
+  background: #f05a84;
+}
+
+@keyframes brx-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Toolbar Buttons (External Downloader + Subtitle Import/Save + AV Badge) */
+.brx-toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  margin-left: 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(251, 114, 153, 0.45);
+  background: rgba(251, 114, 153, 0.08);
+  color: #fb7299;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.brx-toolbar-btn:hover {
+  background: #fb7299;
+  color: #ffffff;
+}
+
+.brx-av-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: rgba(0, 174, 236, 0.12);
+  color: #00aeec;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: all;
+}
+
+.brx-av-badge:hover {
+  background: #00aeec;
+  color: #ffffff;
+}
+
+/* SponsorBlock Progress Bar Overlay & Floating Skip Pill */
+.brx-sb-bar-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.brx-sb-segment {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  opacity: 0.85;
+  pointer-events: none;
+  border-radius: 1px;
+}
+
+.brx-sb-segment-poi {
+  width: 5px !important;
+  min-width: 5px;
+  border-radius: 2px;
+  opacity: 0.96;
+}
+
+.brx-sb-skip-pill {
+  position: absolute;
+  right: 18px;
+  bottom: 66px;
+  z-index: 68;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: rgba(20, 22, 26, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-size: 13px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(6px);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.brx-sb-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.brx-sb-btn {
+  border: none;
+  border-radius: 5px;
+  padding: 4px 10px;
+  background: #fb7299;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.brx-sb-btn:hover {
+  background: #f05a84;
+}
+
+.brx-sb-vote-btn {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 5px;
+  padding: 3px 7px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.brx-sb-vote-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.brx-sb-net-duration {
+  margin-left: 5px;
+  color: #00d400;
+  font-size: 11px;
+  opacity: 0.9;
+}
+
+/* Modal (External Downloader Confirm + Subtitle Import/Save) */
+.brx-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483645;
+  background: rgba(0, 0, 0, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(3px);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.brx-modal {
+  width: min(500px, calc(100vw - 32px));
+  background: #ffffff;
+  color: #18191c;
+  border-radius: 12px;
+  padding: 20px 22px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+}
+
+.brx-modal h3 {
+  margin: 0 0 10px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #18191c;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brx-modal-close {
+  border: none;
+  background: transparent;
+  font-size: 18px;
+  color: #9499a0;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.brx-modal-meta {
+  font-size: 12.5px;
+  color: #61666d;
+  background: #f6f7f8;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  word-break: break-all;
+  line-height: 1.5;
+}
+
+.brx-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+.brx-btn-primary {
+  border: none;
+  border-radius: 7px;
+  padding: 8px 14px;
+  background: #fb7299;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.brx-btn-primary:hover {
+  background: #e95b85;
+}
+
+.brx-btn-secondary {
+  border: 1px solid #e3e5e7;
+  border-radius: 7px;
+  padding: 8px 13px;
+  background: #ffffff;
+  color: #18191c;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.brx-btn-secondary:hover {
+  background: #f6f7f8;
+}
+
+/* Imported Subtitle Live Overlay (when user imports local ASS/SRT/VTT/BCC) */
+.brx-custom-sub-overlay {
+  position: absolute;
+  left: 50%;
+  bottom: 54px;
+  transform: translateX(-50%);
+  z-index: 62;
+  max-width: 86%;
+  text-align: center;
+  pointer-events: none;
+  white-space: pre-wrap;
+  line-height: 1.38;
+  padding: 4px 10px;
+  border-radius: 4px;
+  color: #ffffff;
+  font-size: 22px;
+  font-weight: 700;
+  text-shadow: 0 0 4px #000, 0 0 6px #000;
+}
+
+/* Gender Badge */
+.brx-gender-tag {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+.brx-gender-male {
+  color: #00aeec;
+}
+
+.brx-gender-female {
+  color: #fb7299;
+}
+
+/* Time Airborne Pill */
+.brx-airborne-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(251, 114, 153, 0.14);
+  color: #fb7299;
+  font-size: 11.5px;
+  cursor: pointer;
+  border: none;
+}
+
+.brx-airborne-chip:hover {
+  background: #fb7299;
+  color: #ffffff;
+}
+
+/* Text Fold Expandable */
+.brx-fold-clamped {
+  display: -webkit-box !important;
+  -webkit-box-orient: vertical !important;
+  overflow: hidden !important;
+  cursor: pointer;
+}

@@ -1,0 +1,23 @@
+{
+  "name": "biliroamingx-ext-web",
+  "version": "1.28.7",
+  "description": "BiliRoamingX-Ext Web — 哔哩漫游X (1.28.7 + 5 项修改版扩展) 桌面浏览器扩展完整移植版（GPL-3.0）",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run build && npm run test"
+  },
+  "dependencies": {
+    "opencc-js": "^1.0.5"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

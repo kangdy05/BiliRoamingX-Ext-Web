@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>哔哩漫游X 扩展版</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="popup-root">
+      <header class="popup-header">
+        <div class="popup-brand">
+          <img src="icons/icon32.png" alt="Logo" />
+          <div>
+            <h1>哔哩漫游X 扩展版</h1>
+            <small>v1.28.7 Web · 修改版完整移植</small>
+          </div>
+        </div>
+        <button type="button" id="btn-open-options" class="btn-pink">全部设置</button>
+      </header>
+
+      <section class="popup-card">
+        <div class="toggle-row">
+          <div>
+            <strong>去 PCDN + 多 UPOS 滑窗流加速</strong>
+            <small id="lbl-stream-detail">方案 1+2：6 线程 · 512 KB</small>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="chk-mt-stream" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <strong>AI / 微软 / 谷歌字幕自动翻译</strong>
+            <small id="lbl-sub-detail">自动生成简体中文字幕</small>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="chk-auto-sub" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <strong>空降助手 (Re:BSB + AI 兜底)</strong>
+            <small id="lbl-sb-detail">跳过恰饭/推广片段</small>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="chk-sb" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <strong>外部视频下载器按钮</strong>
+            <small id="lbl-dl-detail">协议唤起 / 复制命令 / Aria2</small>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="chk-ext-dl" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <div>
+            <strong>大会员每月 5B 币自动充电</strong>
+            <small id="lbl-charge-detail">仅用赠券，不动付费余额</small>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="chk-auto-charge" />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="popup-card" id="pac-quick-card" hidden>
+        <div class="pac-row">
+          <span>地区解锁 PAC 节点：</span>
+          <select id="sel-pac-region">
+            <option value="hk">香港 (HK)</option>
+            <option value="tw">台湾 (TW)</option>
+            <option value="th">泰国 (TH)</option>
+            <option value="cn">大陆 (CN)</option>
+          </select>
+        </div>
+      </section>
+
+      <footer class="popup-actions">
+        <button type="button" id="btn-copy-clean-url" class="btn-ghost">净化当前链接</button>
+        <button type="button" id="btn-charge-now" class="btn-ghost">立即检查充电</button>
+      </footer>
+      <div id="popup-status" class="popup-status" hidden></div>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

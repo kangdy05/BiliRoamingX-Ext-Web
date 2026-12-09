@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>哔哩漫游X 扩展版 — 设置中心</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <img src="icons/icon48.png" alt="Logo" class="brand-icon" />
+          <div>
+            <h1>哔哩漫游X 扩展版 <span class="badge-ver">v1.28.7 Web</span></h1>
+            <p class="brand-sub">修改版 BiliRoamingX-Ext 完整移植 · 方案 1+2 流加速 · AI 字幕/空降 · GNU GPL-3.0</p>
+          </div>
+        </div>
+        <div class="search-wrap">
+          <input
+            type="search"
+            id="global-search"
+            placeholder="搜索设置项（输入隐藏口令可解锁隐藏分区）…"
+            autocomplete="off"
+          />
+          <span id="hidden-status-badge" class="status-pill">隐藏分区未解锁</span>
+        </div>
+      </header>
+
+      <div class="main-layout">
+        <aside class="sidebar" id="sidebar-nav"></aside>
+        <main class="content-area" id="content-area">
+          <div class="loading-box">正在加载设置…</div>
+        </main>
+      </div>
+    </div>
+
+    <div id="options-toast" class="options-toast" hidden></div>
+    <script src="options.js"></script>
+  </body>
+</html>
